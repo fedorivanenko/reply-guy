@@ -1,0 +1,16 @@
+{
+  "name": "reply-guy",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.18.0",
+  "scripts": {
+    "dev": "pnpm --filter @reply-guy/worker dev",
+    "deploy": "pnpm --filter @reply-guy/worker deploy",
+    "typecheck": "pnpm --recursive typecheck",
+    "check": "biome check ."
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "typescript": "^5.9.3"
+  }
+}
