@@ -1,4 +1,185 @@
-// Design pending: this package will implement the XReader port from @reply-guy/producers.
-// Until it is designed and built, the worker wires a stand-in that fails with "not built yet".
+import type { XPost, XRead, XReader } from "@reply-guy/producers";
 
-export {};
+// The XReader port on X API v2, with an app-only bearer token. Reads only.
+//
+// - findAccount: GET /2/users/by/username/:handle
+// - recentPosts: GET /2/users/:id/tweets, newest first, replies and reposts left out by X itself,
+//   the quoted post's text pulled in through the referenced_tweets expansion, a long post's full
+//   text through note_tweet. Pages until it has `max` posts or X has no more.
+//
+// X bills per post returned, so an empty read is free. A 429 is "not now": the run is retried when
+// X's rate-limit window resets (x-rate-limit-reset). A refused token is not retried.
+
+/** The part of fetch this reader uses, so it runs anywhere fetch does and tests pass a fake. */
+export type Fetch = (
+  url: string,
+  init: { headers: Record<string, string> },
+) => Promise<{
+  status: number;
+  headers: { get(name: string): string | null };
+  json(): Promise<unknown>;
+}>;
+
+export interface XReaderOptions {
+  bearerToken: string;
+  fetch?: Fetch;
+  baseUrl?: string;
+  /** Seconds since the epoch: how long until X's rate-limit window resets. */
+  now?: () => number;
+}
+
+/** X allows 5 to 100 posts per page. */
+const PAGE_MIN = 5;
+const PAGE_MAX = 100;
+
+interface XUser {
+  id: string;
+  username: string;
+}
+
+interface XTweet {
+  id: string;
+  text: string;
+  created_at: string;
+  note_tweet?: { text: string };
+  referenced_tweets?: {
+    type: "quoted" | "replied_to" | "retweeted";
+    id: string;
+  }[];
+}
+
+interface XPage {
+  data?: XTweet[];
+  includes?: { tweets?: XTweet[] };
+  meta?: { next_token?: string; result_count?: number };
+  errors?: { title?: string; detail?: string }[];
+}
+
+type Failed = Extract<XRead<never>, { ok: false }>;
+
+export function xReader(options: XReaderOptions): XReader {
+  const fetchFn = options.fetch ?? globalFetch();
+  const base = options.baseUrl ?? "https://api.x.com";
+  const now = options.now ?? (() => Math.floor(Date.now() / 1000));
+
+  async function get(
+    path: string,
+    params: Record<string, string>,
+  ): Promise<{ ok: true; body: unknown } | Failed> {
+    const query = Object.entries(params)
+      .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+      .join("&");
+    let res: Awaited<ReturnType<Fetch>>;
+    try {
+      res = await fetchFn(`${base}${path}${query ? `?${query}` : ""}`, {
+        headers: { authorization: `Bearer ${options.bearerToken}` },
+      });
+    } catch (e) {
+      return failed(`X could not be reached: ${message(e)}`, true, null);
+    }
+    if (res.status === 429) {
+      const reset = Number(res.headers.get("x-rate-limit-reset"));
+      const wait = Number.isFinite(reset) && reset > 0 ? reset - now() : NaN;
+      return failed(
+        "X rate limit reached",
+        true,
+        Number.isFinite(wait) ? Math.max(1, Math.ceil(wait)) : null,
+      );
+    }
+    if (res.status === 401 || res.status === 403)
+      return failed(`X refused the bearer token (${res.status})`, false, null);
+    if (res.status >= 500)
+      return failed(`X is having trouble (${res.status})`, true, null);
+    const body = await res.json().catch(() => null);
+    if (res.status === 404) return { ok: true, body: null };
+    if (res.status !== 200)
+      return failed(
+        `X answered ${res.status}: ${errorText(body as XPage | null)}`,
+        false,
+        null,
+      );
+    return { ok: true, body };
+  }
+
+  return {
+    async findAccount(handle) {
+      const name = handle.replace(/^@/, "");
+      const r = await get(
+        `/2/users/by/username/${encodeURIComponent(name)}`,
+        {},
+      );
+      if (!r.ok) return r;
+      const user = (r.body as { data?: XUser } | null)?.data;
+      // X answers 200 with an error, not 404, when no account has the handle.
+      return {
+        ok: true,
+        value: user ? { accountId: user.id, handle: user.username } : null,
+      };
+    },
+
+    async recentPosts({ accountId, sinceId, startTime, max }) {
+      const posts: XPost[] = [];
+      let token: string | undefined;
+      do {
+        const params: Record<string, string> = {
+          max_results: String(
+            Math.min(PAGE_MAX, Math.max(PAGE_MIN, max - posts.length)),
+          ),
+          exclude: "replies,retweets",
+          "tweet.fields": "created_at,referenced_tweets,note_tweet",
+          expansions: "referenced_tweets.id",
+          start_time: startTime,
+        };
+        if (sinceId) params.since_id = sinceId;
+        if (token) params.pagination_token = token;
+        const r = await get(
+          `/2/users/${encodeURIComponent(accountId)}/tweets`,
+          params,
+        );
+        if (!r.ok) return r;
+        const page = (r.body ?? {}) as XPage;
+        const quoted = new Map(
+          (page.includes?.tweets ?? []).map((t) => [t.id, t]),
+        );
+        for (const t of page.data ?? []) posts.push(toPost(t, quoted));
+        token = page.meta?.next_token;
+      } while (token && posts.length < max);
+      return { ok: true, value: posts.slice(0, max) };
+    },
+  };
+}
+
+function toPost(t: XTweet, included: Map<string, XTweet>): XPost {
+  const refs = t.referenced_tweets ?? [];
+  const quote = refs.find((r) => r.type === "quoted");
+  const reply = refs.find((r) => r.type === "replied_to");
+  const repost = refs.find((r) => r.type === "retweeted");
+  const quotedTweet = quote ? included.get(quote.id) : undefined;
+  return {
+    id: t.id,
+    text: t.note_tweet?.text ?? t.text,
+    type: repost ? "repost" : reply ? "reply" : quote ? "quote" : "original",
+    quotedText: quotedTweet
+      ? (quotedTweet.note_tweet?.text ?? quotedTweet.text)
+      : null,
+    inReplyToId: reply?.id ?? null,
+    createdAt: t.created_at,
+  };
+}
+
+const failed = (
+  reason: string,
+  later: boolean,
+  retryAfterSeconds: number | null,
+): Failed => ({ ok: false, reason, later, retryAfterSeconds });
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+const errorText = (body: XPage | null) =>
+  body?.errors?.map((e) => e.detail ?? e.title).join("; ") ?? "no detail";
+
+function globalFetch(): Fetch {
+  const f = (globalThis as { fetch?: Fetch }).fetch;
+  if (!f) throw new Error("No fetch here: pass one to xReader");
+  return f.bind(globalThis) as Fetch;
+}

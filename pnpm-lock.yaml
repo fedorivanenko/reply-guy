@@ -338,7 +338,11 @@ importers:
 
   packages/tool-model: {}
 
-  packages/tool-x: {}
+  packages/tool-x:
+    dependencies:
+      '@reply-guy/producers':
+        specifier: workspace:*
+        version: link:../producers
 
 packages:
 
