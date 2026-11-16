@@ -212,11 +212,38 @@ importers:
         specifier: 4.6.5
         version: 4.6.5
 
+  packages/kbs/engine:
+    dependencies:
+      '@kbs/core':
+        specifier: workspace:*
+        version: link:../core
+
+  packages/kbs/store-kysely:
+    dependencies:
+      '@kbs/core':
+        specifier: workspace:*
+        version: link:../core
+      '@kbs/engine':
+        specifier: workspace:*
+        version: link:../engine
+      kysely:
+        specifier: 0.29.8
+        version: 0.29.8
+
   packages/kbs/testing:
     dependencies:
       '@kbs/core':
         specifier: workspace:*
         version: link:../core
+      '@kbs/engine':
+        specifier: workspace:*
+        version: link:../engine
+      '@kbs/store-kysely':
+        specifier: workspace:*
+        version: link:../store-kysely
+      kysely:
+        specifier: 0.29.8
+        version: 0.29.8
       zod:
         specifier: 4.6.5
         version: 4.6.5
@@ -233,6 +260,9 @@ importers:
         specifier: 4.6.5
         version: 4.6.5
     devDependencies:
+      '@kbs/engine':
+        specifier: workspace:*
+        version: link:../kbs/engine
       '@kbs/testing':
         specifier: workspace:*
         version: link:../kbs/testing
@@ -736,6 +766,10 @@ packages:
     resolution: {integrity: sha512-o+NO+8WrRiQEE4/7nwRJhN1HWpVmJm511pBHUxPLtp0BUISzlBplORYSmTclCnJvQq2tKu/sgl3xVpkc7ZWuQQ==}
     engines: {node: '>=6'}
 
+  kysely@0.29.8:
+    resolution: {integrity: sha512-ixHU1H4R+LeC5Y0nAhYgiGRFpFRHm2DXKEmJSs/vbes9sKXyssyzxzE/NYiOJX5fY0BL28biCre3GqlCqUwyXQ==}
+    engines: {node: '>=22.0.0'}
+
   miniflare@5.20261113.0-beta:
     resolution: {integrity: sha512-Kg+SarKNSn0lkhR88OHI29rIXJvmKs/c9hmxFXvEqK1J9aHu+AFl6CdaBq/k3iOTyMbm2p4h1HGLs7vXaLYMWA==}
     engines: {node: '>=22.12.0'}
@@ -1148,6 +1182,8 @@ snapshots:
     optional: true
 
   kleur@4.1.5: {}
+
+  kysely@0.29.8: {}
 
   miniflare@5.20261113.0-beta(@types/node@24.19.2):
     dependencies:

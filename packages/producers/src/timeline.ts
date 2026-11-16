@@ -41,11 +41,9 @@ export const timelineRead = define({
     // No longer watched: nothing for the source, which removes its timeline and posts.
     if (!watch) return { ok: true, facts: [] };
 
+    // A new watch reads back the whole window, so recent posts show up at once.
     const windowStart = new Date(
-      Math.max(
-        Date.parse(watch.since),
-        Date.parse(now) - WINDOW_HOURS * 3600_000,
-      ),
+      Date.parse(now) - WINDOW_HOURS * 3600_000,
     ).toISOString();
     const before = previous.find((f) => isOf(f, timelineKind))?.value as
       | Timeline

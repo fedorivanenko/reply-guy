@@ -23,7 +23,7 @@ export const watchKind = defineKind({
     accountId: z.string().min(1),
     handle: z.string().min(1),
     note: z.string().nullable(),
-    /** When you started watching it; nothing older is read. */
+    /** When you started watching it. */
     since: isoDate,
   }),
   freshness: "never",

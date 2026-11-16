@@ -20,8 +20,8 @@ export const postTriage = define({
   mode: "queued",
   async run({ input, get, services, now }) {
     const post = get(postKind, input.postId);
-    if (!post)
-      return { ok: false, reason: "The post is no longer in the window" };
+    // The post left the window: its verdict goes too, so nothing keeps reading it.
+    if (!post) return { ok: true, facts: [] };
     const interest = get(interestKind, ME);
     if (!interest)
       return {
