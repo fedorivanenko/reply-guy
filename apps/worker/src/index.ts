@@ -1,10 +1,8 @@
 import type {
   D1Database,
-  ExecutionContext,
   ExportedHandler,
   MessageBatch,
   Queue,
-  ScheduledController,
 } from "@cloudflare/workers-types";
 import {
   consumeSteps,
@@ -31,7 +29,8 @@ import { notBuiltYet } from "./services.ts";
 
 // reply-guy on Cloudflare: routing and wiring only. Better Auth answers /api/auth/* and the OAuth
 // discovery documents; every other API call asks whoIs() first, then goes to the JSON or MCP surface
-// with a user id. The cron is the clock's event source; the queue runs steps.
+// with a user id. Nothing runs on a timer: every run starts from a request or a queued step, and the
+// queue runs steps.
 
 export interface Env {
   DB: D1Database;
@@ -111,18 +110,6 @@ export default {
     return isMcp
       ? handleMcp(request, ctx)
       : handleJson(request, command as string, ctx);
-  },
-
-  async scheduled(
-    _controller: ScheduledController,
-    env: Env,
-    ctx: ExecutionContext,
-  ): Promise<void> {
-    ctx.waitUntil(
-      engineFor(env)
-        .sweep()
-        .then((r) => console.log("sweep", r)),
-    );
   },
 
   async queue(batch: MessageBatch<StepMessage>, env: Env): Promise<void> {

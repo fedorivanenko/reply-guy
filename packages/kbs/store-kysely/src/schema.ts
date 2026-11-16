@@ -161,11 +161,6 @@ export function schemaStatements(db: Kysely<KbsDatabase>) {
       .on("kbs_current")
       .columns(["space_id", "source"]),
     db.schema
-      .createIndex("kbs_current_at")
-      .ifNotExists()
-      .on("kbs_current")
-      .columns(["kind_name", "at"]),
-    db.schema
       .createTable("kbs_sources")
       .ifNotExists()
       .addColumn("space_id", "text", (c) => c.notNull())
@@ -207,7 +202,7 @@ export function schemaStatements(db: Kysely<KbsDatabase>) {
       .createIndex("kbs_steps_due")
       .ifNotExists()
       .on("kbs_steps")
-      .columns(["state", "due_at"]),
+      .columns(["space_id", "state", "due_at"]),
     db.schema
       .createTable("kbs_effects")
       .ifNotExists()

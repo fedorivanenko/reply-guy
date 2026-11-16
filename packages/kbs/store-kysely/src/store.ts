@@ -157,24 +157,6 @@ export class KyselyStore implements Store {
     return rows.map(toCurrent);
   }
 
-  async currentOlderThan(
-    kindName: string,
-    before: string,
-  ): Promise<{ spaceId: string; source: string; kind: string; key: string }[]> {
-    const rows = await this.db
-      .selectFrom("kbs_current")
-      .select(["space_id", "source", "kind_name", "key"])
-      .where("kind_name", "=", kindName)
-      .where("at", "<", before)
-      .execute();
-    return rows.map((r) => ({
-      spaceId: r.space_id,
-      source: r.source,
-      kind: r.kind_name,
-      key: r.key,
-    }));
-  }
-
   async source(spaceId: string, source: string): Promise<SourceRow | null> {
     const row = await this.db
       .selectFrom("kbs_sources")
@@ -218,10 +200,11 @@ export class KyselyStore implements Store {
     return rows.map(toStep);
   }
 
-  async overdue(now: string): Promise<(StepRow & { spaceId: string })[]> {
+  async overdue(spaceId: string, now: string): Promise<StepRow[]> {
     const rows = await this.db
       .selectFrom("kbs_steps")
       .selectAll()
+      .where("space_id", "=", spaceId)
       .where((eb) =>
         eb.or([
           eb.and([eb("state", "=", "queued"), eb("due_at", "<=", now)]),
@@ -229,7 +212,10 @@ export class KyselyStore implements Store {
         ]),
       )
       .execute();
-    return rows.map(toStep);
+    return rows.map((r) => {
+      const { spaceId: _space, ...step } = toStep(r);
+      return step;
+    });
   }
 
   async effectExists(spaceId: string, id: string): Promise<boolean> {

@@ -119,11 +119,6 @@ export interface Store {
   current(spaceId: string, refs: FactRef[]): Promise<CurrentFact[]>;
   /** The current facts a source recorded. */
   currentBySource(spaceId: string, source: string): Promise<CurrentFact[]>;
-  /** Current facts of a kind recorded before a time: candidates for refreshing. */
-  currentOlderThan(
-    kindName: string,
-    before: string,
-  ): Promise<{ spaceId: string; source: string; kind: string; key: string }[]>;
   source(spaceId: string, source: string): Promise<SourceRow | null>;
   sources(spaceId: string): Promise<SourceRow[]>;
   step(stepId: string): Promise<(StepRow & { spaceId: string }) | null>;
@@ -133,8 +128,8 @@ export interface Store {
     source: string,
     states: StepState[],
   ): Promise<StepRow[]>;
-  /** Queued steps due by `now`, and running steps whose lease passed, across spaces. */
-  overdue(now: string): Promise<(StepRow & { spaceId: string })[]>;
+  /** A space's queued steps due by `now`, and its running steps whose lease passed. */
+  overdue(spaceId: string, now: string): Promise<StepRow[]>;
   effectExists(spaceId: string, id: string): Promise<boolean>;
   job(spaceId: string, jobId: string): Promise<JobRow | null>;
   /** A space's jobs, newest first. */

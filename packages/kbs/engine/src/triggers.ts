@@ -1,8 +1,8 @@
 import type { FactRef } from "@kbs/core";
 
-// Events from outside start everything. Whatever their source (a person over MCP, the clock, a
-// webhook), they come in as one of two triggers, and each starts a job: the record of everything
-// it set off.
+// Events from outside start everything. Whatever their source (a person over MCP, a webhook, a
+// scheduler someone runs outside), they come in as one of two triggers, and each starts a job: the
+// record of everything it set off. Nothing inside the engine runs on a timer.
 
 /** Who or what an event came from. */
 export type Actor =
@@ -38,9 +38,6 @@ export const invalidate = (
   reason,
   actor,
 });
-
-/** The clock, as the actor of the sweep's invalidations. */
-export const CLOCK: Actor = { kind: "system", id: "clock" };
 
 /** What a job did, summed as it goes. */
 export interface JobOutcome {

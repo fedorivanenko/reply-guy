@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { TEST_NOW, testEngine } from "@kbs/testing";
+import { invalidate } from "@kbs/engine";
+import { TEST_NOW, TEST_USER, testEngine } from "@kbs/testing";
 import type { Inbox } from "@reply-guy/facts";
 import { registry, type Services, type XPost } from "./index.ts";
 
@@ -77,17 +78,20 @@ describe("reply-guy on the engine", () => {
     });
     assert.deepEqual(await pending(), []);
 
-    // Ten minutes on, the timeline is stale: the sweep reads it again; only the new post is judged.
+    // Later you pull: the timeline is read again; only the new post is judged.
     w.timeline.push(w.post("103", "evals are hard", TEST_NOW));
     clock.advance(11 * 60);
-    await engine.sweep();
+    await engine.trigger(
+      "u1",
+      invalidate([{ kind: "timeline", key: "42" }], "pull", TEST_USER),
+    );
     await drain();
     assert.deepEqual(await pending(), ["103"]);
     assert.deepEqual(w.judged.sort(), ["101", "102", "103"]);
 
-    // The poll is a job of its own, started by the clock, with what it found.
+    // The pull is a job of its own, with what it found.
     const [poll] = await engine.jobs("u1", 1);
-    assert.equal(poll?.trigger.actor.id, "clock");
+    assert.deepEqual(poll?.trigger.actor, TEST_USER);
     assert.ok(poll?.finishedAt);
     assert.equal(poll?.outcome.failed, 0);
   });

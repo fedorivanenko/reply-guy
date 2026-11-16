@@ -8,9 +8,9 @@ Architecture, diagrams and decisions: [reply-guy architecture](https://claude.ai
 
 ## Packages
 
-- `apps/worker` — Cloudflare Worker: routing and wiring only (cron → sweep, queue → steps, fetch).
+- `apps/worker` — Cloudflare Worker: routing and wiring only (fetch → commands, queue → steps). No cron.
 - `packages/kbs/core` — kbs, the knowledge build system: fact kinds, the producer contract, the registry, checks.
-- `packages/kbs/engine` — kbs engine: triggers, jobs, steps, early cutoff, sweep; platform-neutral ports.
+- `packages/kbs/engine` — kbs engine: triggers, jobs, steps, early cutoff, an event log the projections rebuild from, recovery on touch; platform-neutral ports.
 - `packages/kbs/store-kysely` — kbs Store on Kysely, and its schema as SQL.
 - `packages/kbs/cloudflare` — kbs on Cloudflare: D1 dialect and store, queue sink and consumer.
 - `packages/kbs/testing` — kbs test kit: run one producer, or the engine on node:sqlite.

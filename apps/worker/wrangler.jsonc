@@ -23,7 +23,5 @@
     "consumers": [
       { "queue": "reply-guy-steps", "max_batch_size": 1, "max_retries": 3 }
     ]
-  },
-  // The clock: sweep() resends lost steps and invalidates stale facts (a timeline after 10 minutes).
-  "triggers": { "crons": ["*/5 * * * *"] }
+  }
 }

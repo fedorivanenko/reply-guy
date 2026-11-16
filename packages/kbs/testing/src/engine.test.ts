@@ -10,10 +10,12 @@ import {
   newFact,
   ref,
 } from "@kbs/core";
-import { CLOCK, invalidate, type Limits, type Store } from "@kbs/engine";
+import { type Actor, invalidate, type Limits, type Store } from "@kbs/engine";
 import { sql } from "kysely";
 import { z } from "zod";
 import { testEngine } from "./index.ts";
+
+const WEBHOOK: Actor = { kind: "system", id: "webhook" };
 
 // A small world: numbers you set, their doubles (built on demand), and a standing total of every
 // number's double. Doubling can be inline or queued, can fail, can ask to be retried.
@@ -294,7 +296,7 @@ describe("engine", () => {
     for (let i = 0; i < 5; i++) {
       await drain();
       clock.advance(1000);
-      await engine.sweep();
+      await engine.recover("u");
     }
     assert.ok((await types()).includes("RunFailed"));
     assert.deepEqual(await totalOf(), { sum: 0, of: 0 });
@@ -307,15 +309,6 @@ describe("engine", () => {
     await run("u", "number.set", { key: "a", n: 300 });
     await drain();
     assert.deepEqual(s.delivered, [{ n: 200 }]);
-  });
-
-  it("refreshes facts past their freshness on sweep", async () => {
-    const { engine, run, clock, s } = await setup("inline");
-    await run("u", "tick.read", {});
-    assert.equal((await engine.sweep()).triggered, 0);
-    clock.advance(601);
-    assert.equal((await engine.sweep()).triggered, 1);
-    assert.equal(s.runs.tick, 2);
   });
 
   it("decides again when another commit landed first", async () => {
@@ -373,22 +366,6 @@ describe("engine", () => {
     assert.deepEqual(job?.outcome.reasons, ["cannot double this one"]);
   });
 
-  it("the clock is an event source: a stale fact starts a job of its own", async () => {
-    const { engine, run, clock } = await setup("inline");
-    await run("u", "tick.read", {});
-    clock.advance(601);
-    await engine.sweep();
-    const [latest] = await engine.jobs("u", 1);
-    assert.deepEqual(latest?.trigger, {
-      type: "invalidate",
-      refs: [{ kind: "tick", key: "t" }],
-      reason: "stale",
-      actor: CLOCK,
-    });
-    assert.ok(latest?.finishedAt);
-    assert.equal(latest?.outcome.changed, 1);
-  });
-
   it("any source can invalidate: a webhook runs the facts' sources again", async () => {
     const { engine, run, s } = await setup("inline");
     await run("u", "tick.read", {});
@@ -407,7 +384,7 @@ describe("engine", () => {
     await run("u", "number.set", { key: "a", n: 3 });
     await engine.trigger(
       "u",
-      invalidate([{ kind: "double", key: "a" }], "check", CLOCK),
+      invalidate([{ kind: "double", key: "a" }], "check", WEBHOOK),
     );
     assert.deepEqual(await totalOf(), { sum: 6, of: 1 });
   });
@@ -529,5 +506,50 @@ describe("log", () => {
       JSON.stringify(job?.outcome.reasons),
     );
     assert.ok(job?.finishedAt);
+  });
+});
+
+describe("recovery on touch", () => {
+  it("sends again a step whose message was lost, once two minutes passed", async () => {
+    const { engine, run, sink, drain, clock, totalOf } = await setup("queued");
+    await run("u", "number.set", { key: "a", n: 2 });
+    sink.sent.length = 0; // the queue lost the message
+    assert.deepEqual(await engine.recover("u"), { rebuilt: false, resent: 0 });
+    clock.advance(121);
+    assert.deepEqual(await engine.recover("u"), { rebuilt: false, resent: 1 });
+    await drain();
+    assert.deepEqual(await totalOf(), { sum: 4, of: 1 });
+  });
+
+  it("takes back a step whose worker died, once its lease passed", async () => {
+    const { engine, run, sink, store, clock, totalOf, drain } =
+      await setup("queued");
+    await run("u", "number.set", { key: "a", n: 2 });
+    const [message] = sink.sent.splice(0);
+    // A worker claims the step, then dies before it records anything.
+    const claim = engine.runStep.bind(engine);
+    (store as Store).commit = (
+      (commit) => async (spaceId, head, at, writes) => {
+        const ok = await commit(spaceId, head, at, writes);
+        if (writes.some((w) => w.t === "event" && w.type === "StepStarted"))
+          throw new Error("worker died");
+        return ok;
+      }
+    )(store.commit.bind(store));
+    await assert.rejects(claim(message?.stepId as string));
+    assert.equal(await engine.recover("u").then((r) => r.resent), 0);
+    clock.advance(16 * 60 + 1);
+    (store as Store).commit = Object.getPrototypeOf(store).commit.bind(store);
+    assert.equal(await engine.recover("u").then((r) => r.resent), 1);
+    await drain();
+    assert.deepEqual(await totalOf(), { sum: 4, of: 1 });
+  });
+
+  it("rebuilds a space whose projections an older evolve wrote", async () => {
+    const { engine, run, db } = await setup("inline");
+    await run("u", "number.set", { key: "a", n: 1 });
+    await sql`update kbs_spaces set projection_version = 0`.execute(db);
+    assert.deepEqual(await engine.recover("u"), { rebuilt: true, resent: 0 });
+    assert.deepEqual(await engine.recover("u"), { rebuilt: false, resent: 0 });
   });
 });

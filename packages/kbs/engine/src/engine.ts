@@ -25,7 +25,7 @@ import {
   systemClock,
   type Write,
 } from "./store.ts";
-import { CLOCK, emptyOutcome, type JobRow, type Trigger } from "./triggers.ts";
+import { emptyOutcome, type JobRow, type Trigger } from "./triggers.ts";
 
 // The engine moves a space forward. Every change goes the same way: load what it needs, decide what
 // to write, and commit it all at once against the space's head, reloading and deciding again when
@@ -37,7 +37,7 @@ import { CLOCK, emptyOutcome, type JobRow, type Trigger } from "./triggers.ts";
 // that reports facts missing gets them built, all at once, and runs again once every one of them is
 // settled: built, or given up on.
 //
-// Everything starts from a trigger, whatever sent it (a person, the clock, a webhook), and every
+// Everything starts from a trigger, whatever sent it (a person, a webhook, a scheduler outside), and every
 // trigger starts a job: the record of what it set off. Work it causes carries its id; it finishes
 // once none of its steps is queued or running. A job stops spreading past a depth and a number of
 // runs, and says so in its outcome.
@@ -55,7 +55,7 @@ export interface Limits {
   maxRounds: number;
   /** Attempts a queued step gets when it throws. */
   maxAttempts: number;
-  /** How long a worker holds a running step before the sweep takes it back. */
+  /** How long a worker holds a running step before recovery takes it back. */
   leaseSeconds: number;
   /** The wait before each retry, by attempt; the last one repeats. */
   backoffSeconds: number[];
@@ -290,13 +290,21 @@ export class Engine<S> {
   }
 
   /**
-   * What a cron calls. Sends again the steps no worker took, takes back the ones whose worker died,
-   * and, as the clock's event source, invalidates every fact past its kind's freshness.
+   * Recovery on touch: there is no timer, so whoever touches a space calls this first. It rebuilds
+   * the space's projections when an older evolve wrote them, sends again the steps no worker took,
+   * and takes back the ones whose worker died (their lease passed).
    */
-  async sweep(): Promise<{ resent: number; triggered: number }> {
+  async recover(
+    spaceId: string,
+  ): Promise<{ rebuilt: boolean; resent: number }> {
+    let rebuilt = false;
+    if (!(await this.projectionsCurrent(spaceId))) {
+      await this.rebuild(spaceId);
+      rebuilt = true;
+    }
     const now = this.clock.now();
     let resent = 0;
-    for (const step of await this.store.overdue(now)) {
+    for (const step of await this.store.overdue(spaceId, now)) {
       const handedAt = Math.max(
         Date.parse(step.sentAt ?? step.dueAt),
         Date.parse(step.dueAt),
@@ -314,13 +322,13 @@ export class Engine<S> {
         leaseUntil: null,
       };
       const ok = await this.commitRetrying(
-        step.spaceId,
+        spaceId,
         async () => ({
           events: [
             {
               type: "StepResent",
-              payload: { stepId: step.id },
-              set: { steps: [stripSpace(row)] },
+              payload: { stepId: step.id, was: step.state },
+              set: { steps: [row] },
             },
           ],
           result: true,
@@ -328,48 +336,11 @@ export class Engine<S> {
         step.jobId,
       );
       if (ok) {
-        await this.sink.send({ spaceId: step.spaceId, stepId: step.id });
+        await this.sink.send({ spaceId, stepId: step.id });
         resent += 1;
       }
     }
-
-    // The clock is one event source: every source with facts past their kind's freshness gets an
-    // invalidate trigger, a job of its own, unless a run of it is already on its way.
-    let triggered = 0;
-    for (const kind of this.registry.kinds.values()) {
-      if (kind.freshness === "never") continue;
-      const before = addSeconds(now, -kind.freshness.maxAgeSeconds);
-      const stale = await this.store.currentOlderThan(kind.name, before);
-      const bySource = new Map<
-        string,
-        { spaceId: string; source: string; refs: FactRef[] }
-      >();
-      for (const s of stale) {
-        const k = `${s.spaceId}\u0000${s.source}`;
-        const entry = bySource.get(k) ?? {
-          spaceId: s.spaceId,
-          source: s.source,
-          refs: [],
-        };
-        entry.refs.push({ kind: s.kind, key: s.key });
-        bySource.set(k, entry);
-      }
-      for (const { spaceId, source, refs } of bySource.values()) {
-        if (
-          (await this.store.stepsOf(spaceId, source, ["queued", "running"]))
-            .length > 0
-        )
-          continue;
-        await this.trigger(spaceId, {
-          type: "invalidate",
-          refs,
-          reason: "stale",
-          actor: CLOCK,
-        });
-        triggered += 1;
-      }
-    }
-    return { resent, triggered };
+    return { rebuilt, resent };
   }
 
   /** The current facts of a kind (all keys, or one). */
@@ -954,7 +925,7 @@ export class Engine<S> {
         if (current.state === "queued" && current.dueAt > now)
           return { events: [], result: null };
         const step: StepRow = {
-          ...stripSpace(current),
+          ...withoutSpace(current),
           state: "running",
           attempt: current.attempt + 1,
           leaseUntil: addSeconds(now, this.limits.leaseSeconds),
@@ -1180,8 +1151,8 @@ export class Engine<S> {
   }
 }
 
-/** A step row without the space it belongs to, as writes carry it. */
-function stripSpace(step: StepRow & { spaceId?: string }): StepRow {
+/** A step row without the space it belongs to, as events carry it. */
+function withoutSpace(step: StepRow & { spaceId?: string }): StepRow {
   const { spaceId: _ignored, ...row } = step;
   return row;
 }

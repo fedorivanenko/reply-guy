@@ -1,8 +1,9 @@
 import { InputError } from "@kbs/core";
-import type { Command, CommandContext } from "./commands.ts";
+import { type Command, type CommandContext, spaceOf } from "./commands.ts";
 
 // Running a command the same way for every surface: props checked against its schema, then run.
-// A surface only maps the outcome to its transport.
+// A surface only maps the outcome to its transport. There is no timer, so every command first
+// recovers the caller's space: steps a lost message or a dead worker left behind are sent again.
 
 export type Outcome =
   | { ok: true; result: Record<string, unknown> }
@@ -26,6 +27,7 @@ export async function runCommand(
     };
   }
   try {
+    await ctx.engine.recover(spaceOf(ctx.userId));
     return { ok: true, result: await command.run(ctx, parsed.data) };
   } catch (e) {
     // The producer behind it checks props too (a handle's shape, say): its refusal is the caller's.
