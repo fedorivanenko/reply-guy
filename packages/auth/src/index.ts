@@ -1,0 +1,69 @@
+import { apiKey } from "@better-auth/api-key";
+import { type BetterAuthOptions, betterAuth } from "better-auth";
+import { mcp } from "better-auth/plugins";
+import type { Kysely } from "kysely";
+
+// Who is calling. Better Auth on the same database as everything else: email and password with no
+// self sign-up (accounts are created by the operator), API keys for scripts, and the MCP OAuth flow
+// for MCP clients, which sends a person to the sign-in page once. Nothing here knows the engine.
+
+/** Where the MCP OAuth flow sends a person to sign in. */
+export const SIGN_IN_PATH = "/sign-in";
+/** Where Better Auth's own endpoints live. */
+export const AUTH_BASE_PATH = "/api/auth";
+
+export interface AuthConfig {
+  /** Better Auth's options take any database it supports; the worker passes its Kysely on D1. */
+  database: BetterAuthOptions["database"];
+  secret: string;
+  /** The worker's public origin: https://reply-guy.example.workers.dev */
+  baseURL: string;
+}
+
+/** Better Auth's options for reply-guy; the schema generator uses them too. */
+export function authOptions(config: AuthConfig) {
+  return {
+    secret: config.secret,
+    baseURL: config.baseURL,
+    basePath: AUTH_BASE_PATH,
+    database: config.database,
+    emailAndPassword: { enabled: true, disableSignUp: true },
+    plugins: [apiKey(), mcp({ loginPage: SIGN_IN_PATH })],
+  } satisfies BetterAuthOptions;
+}
+
+export function createAuth(config: AuthConfig) {
+  return betterAuth(authOptions(config));
+}
+
+export type Auth = ReturnType<typeof createAuth>;
+
+/** A Kysely instance as Better Auth's database. */
+export const kyselyDatabase = (
+  db: Kysely<any>,
+): BetterAuthOptions["database"] => ({
+  db,
+  type: "sqlite",
+});
+
+/** The caller: from an MCP OAuth token, or an API key in `x-api-key`; null when neither checks out. */
+export async function whoIs(
+  auth: Auth,
+  request: Request,
+): Promise<{ userId: string } | null> {
+  const key = request.headers.get("x-api-key");
+  if (key) {
+    const result = await auth.api.verifyApiKey({ body: { key } });
+    // A key belongs to a user by default (`references: "user"`), so its reference is the user id.
+    return result.valid && result.key
+      ? { userId: result.key.referenceId }
+      : null;
+  }
+  if (request.headers.get("authorization")?.startsWith("Bearer ")) {
+    const token = await auth.api.getMcpSession({ headers: request.headers });
+    return token ? { userId: token.userId } : null;
+  }
+  return null;
+}
+
+export { signInPage } from "./sign-in.ts";
