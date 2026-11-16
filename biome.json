@@ -12,5 +12,61 @@
     "rules": {
       "recommended": true
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["packages/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "cloudflare:*",
+                      "@cloudflare/*",
+                      "kysely-d1",
+                      "wrangler"
+                    ],
+                    "message": "Packages are platform-neutral. Cloudflare belongs in apps/* (or packages/kbs/cloudflare)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/kbs/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@reply-guy/*"],
+                    "message": "kbs is a framework: it must not know about reply-guy."
+                  },
+                  {
+                    "group": [
+                      "cloudflare:*",
+                      "@cloudflare/*",
+                      "kysely-d1",
+                      "wrangler"
+                    ],
+                    "message": "Packages are platform-neutral. Cloudflare belongs in apps/* (or packages/kbs/cloudflare)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }
