@@ -7,7 +7,8 @@ import {
 } from "kysely";
 
 // kbs's tables, in SQL every dialect shares: text, integers, no JSON types (JSON is stored as text),
-// no dialect-only clauses. Every row is keyed by its space.
+// no dialect-only clauses. Every row is keyed by its space. kbs_events is the truth; every other
+// table is a projection of it and can be rebuilt from it.
 
 export interface EventsTable {
   space_id: string;
@@ -22,6 +23,7 @@ export interface FactsTable {
   id: string;
   space_id: string;
   seq: number;
+  observation_id: string;
   kind: string;
   kind_name: string;
   key: string;
@@ -64,6 +66,8 @@ export interface StepsTable {
   source: string;
   producer: string;
   input: string;
+  why: string;
+  depth: number;
   effect: string | null;
   state: string;
   attempt: number;
@@ -90,7 +94,14 @@ export interface JobsTable {
   outcome: string;
 }
 
+/** One row per space: which version of evolve wrote its projections. */
+export interface SpacesTable {
+  space_id: string;
+  projection_version: number;
+}
+
 export interface KbsDatabase {
+  kbs_spaces: SpacesTable;
   kbs_jobs: JobsTable;
   kbs_events: EventsTable;
   kbs_facts: FactsTable;
@@ -119,6 +130,7 @@ export function schemaStatements(db: Kysely<KbsDatabase>) {
       .addColumn("id", "text", (c) => c.primaryKey())
       .addColumn("space_id", "text", (c) => c.notNull())
       .addColumn("seq", "integer", (c) => c.notNull())
+      .addColumn("observation_id", "text", (c) => c.notNull())
       .addColumn("kind", "text", (c) => c.notNull())
       .addColumn("kind_name", "text", (c) => c.notNull())
       .addColumn("key", "text", (c) => c.notNull())
@@ -177,6 +189,8 @@ export function schemaStatements(db: Kysely<KbsDatabase>) {
       .addColumn("source", "text", (c) => c.notNull())
       .addColumn("producer", "text", (c) => c.notNull())
       .addColumn("input", "text", (c) => c.notNull())
+      .addColumn("why", "text", (c) => c.notNull())
+      .addColumn("depth", "integer", (c) => c.notNull())
       .addColumn("effect", "text")
       .addColumn("state", "text", (c) => c.notNull())
       .addColumn("attempt", "integer", (c) => c.notNull())
@@ -218,6 +232,16 @@ export function schemaStatements(db: Kysely<KbsDatabase>) {
       .addColumn("finished_at", "text")
       .addColumn("outcome", "text", (c) => c.notNull())
       .addPrimaryKeyConstraint("kbs_jobs_pk", ["space_id", "id"]),
+    db.schema
+      .createIndex("kbs_facts_observation")
+      .ifNotExists()
+      .on("kbs_facts")
+      .columns(["space_id", "observation_id"]),
+    db.schema
+      .createTable("kbs_spaces")
+      .ifNotExists()
+      .addColumn("space_id", "text", (c) => c.primaryKey())
+      .addColumn("projection_version", "integer", (c) => c.notNull()),
     db.schema
       .createIndex("kbs_jobs_started")
       .ifNotExists()

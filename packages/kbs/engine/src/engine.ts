@@ -13,11 +13,14 @@ import {
   producerId,
   type Registry,
 } from "@kbs/core";
+import { evolve, type NewEvent, PROJECTION_VERSION } from "./log.ts";
 import {
   type Clock,
+  type FactWrite,
   type SourceRow,
   type StepRow,
   type StepSink,
+  type StepWhy,
   type Store,
   systemClock,
   type Write,
@@ -36,7 +39,11 @@ import { CLOCK, emptyOutcome, type JobRow, type Trigger } from "./triggers.ts";
 //
 // Everything starts from a trigger, whatever sent it (a person, the clock, a webhook), and every
 // trigger starts a job: the record of what it set off. Work it causes carries its id; it finishes
-// once none of its steps is queued or running.
+// once none of its steps is queued or running. A job stops spreading past a depth and a number of
+// runs, and says so in its outcome.
+//
+// The log is the truth: every decision is a list of events, each carrying the state it leaves behind,
+// and the projections are written from them (log.ts). They can be rebuilt from the log at any time.
 
 export type EffectHandler<S> = (
   intent: EffectIntent,
@@ -58,6 +65,10 @@ export interface Limits {
   maxPass: number;
   /** Commits retried after losing the race to another one. */
   commitRetries: number;
+  /** Hops from a trigger a job follows: a run deeper than this is not made. */
+  maxDepth: number;
+  /** Runs a job may record before it stops spreading. */
+  maxJobRuns: number;
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -68,6 +79,8 @@ export const DEFAULT_LIMITS: Limits = {
   resendSeconds: 120,
   maxPass: 500,
   commitRetries: 8,
+  maxDepth: 5,
+  maxJobRuns: 500,
 };
 
 export interface EngineOptions<S> {
@@ -86,12 +99,20 @@ interface Work {
   source: string;
   producer: Producer<unknown, unknown>;
   input: unknown;
+  why: StepWhy;
+  depth: number;
 }
 
 /** How a run went, before it is recorded. */
 type Outcome =
   | { checked: CheckedProduced }
   | { failed: string; final: boolean };
+
+/** The run itself: its observation id, and the current facts it was given. */
+interface Run {
+  id: string;
+  used: string[];
+}
 
 export class EngineError extends Error {
   override name = "EngineError";
@@ -143,14 +164,20 @@ export class Engine<S> {
       const producer = this.producer(trigger.producer);
       const input = parseInput(producer, trigger.props); // bad props start no job
       work = [
-        { source: producer.source(input, this.newId()), producer, input },
+        {
+          source: producer.source(input, this.newId()),
+          producer,
+          input,
+          why: "requested",
+          depth: 0,
+        },
       ];
     } else {
       work = [];
       const facts = await this.store.current(spaceId, trigger.refs);
       for (const source of new Set(facts.map((f) => f.source))) {
         const row = await this.store.source(spaceId, source);
-        const w = row && this.workOf(row);
+        const w = row && this.workOf(row, "requested", 0);
         if (w) work.push(w);
       }
       // A fact not there yet is built, if anything builds it.
@@ -159,7 +186,7 @@ export class Engine<S> {
           facts.some((f) => kindName(f.kind) === ref.kind && f.key === ref.key)
         )
           continue;
-        const w = this.builderOf(ref);
+        const w = this.builderOf(ref, "requested", 0);
         if (w && !work.some((x) => x.source === w.source)) work.push(w);
       }
     }
@@ -176,9 +203,12 @@ export class Engine<S> {
           outcome: emptyOutcome(),
         };
         return {
-          writes: [
-            { t: "job", row },
-            { t: "event", type: "JobStarted", payload: { jobId, trigger } },
+          events: [
+            {
+              type: "JobStarted",
+              payload: { jobId, trigger },
+              set: { jobs: [row] },
+            },
           ],
           result: null,
         };
@@ -227,8 +257,10 @@ export class Engine<S> {
       source: step.source,
       producer: this.producer(step.producer),
       input: step.input,
+      why: step.why,
+      depth: step.depth,
     };
-    const outcome = await this.execute(spaceId, work, step.attempt);
+    const { outcome, run } = await this.execute(spaceId, work, step.attempt);
 
     const checked = "checked" in outcome ? outcome.checked : null;
     if (checked?.ok === "later" || ("failed" in outcome && !outcome.final)) {
@@ -250,10 +282,11 @@ export class Engine<S> {
           failed: `Gave up after ${step.attempt} attempts: ${reason}`,
           final: true,
         },
+        run,
         step,
       );
     }
-    return this.finish(spaceId, work, outcome, step);
+    return this.finish(spaceId, work, outcome, run, step);
   }
 
   /**
@@ -283,9 +316,12 @@ export class Engine<S> {
       const ok = await this.commitRetrying(
         step.spaceId,
         async () => ({
-          writes: [
-            { t: "step", row: stripSpace(row) },
-            { t: "event", type: "StepResent", payload: { stepId: step.id } },
+          events: [
+            {
+              type: "StepResent",
+              payload: { stepId: step.id },
+              set: { steps: [stripSpace(row)] },
+            },
           ],
           result: true,
         }),
@@ -346,6 +382,45 @@ export class Engine<S> {
     return this.store.events(spaceId, afterSeq);
   }
 
+  /** Whether a space's projections were written by this engine's evolve; a new space counts. */
+  async projectionsCurrent(spaceId: string): Promise<boolean> {
+    const version = await this.store.projectionVersion(spaceId);
+    if (version === PROJECTION_VERSION) return true;
+    return version === null && (await this.store.head(spaceId)) === 0;
+  }
+
+  /**
+   * Throws a space's projections away and writes them again from its log, recording a
+   * ProjectionsRebuilt event. Returns how many events were replayed.
+   */
+  async rebuild(spaceId: string): Promise<{ events: number }> {
+    for (let i = 0; i <= this.limits.commitRetries; i++) {
+      const head = await this.store.head(spaceId);
+      const from = await this.store.projectionVersion(spaceId);
+      const log = await this.store.events(spaceId);
+      const replay = log.map((e) => ({
+        seq: e.seq,
+        at: e.at,
+        writes: evolve(e),
+      }));
+      const ok = await this.store.rebuild(
+        spaceId,
+        head,
+        this.clock.now(),
+        {
+          type: "ProjectionsRebuilt",
+          payload: { from, to: PROJECTION_VERSION, events: log.length },
+        },
+        replay,
+        [{ t: "version", version: PROJECTION_VERSION }],
+      );
+      if (ok) return { events: log.length };
+    }
+    throw new EngineError(
+      `Lost the race to rebuild ${spaceId} ${this.limits.commitRetries + 1} times`,
+    );
+  }
+
   // --- a pass ---------------------------------------------------------------------------------
 
   /** Runs inline work at once and queues the rest, following every change, until nothing is left. */
@@ -368,7 +443,7 @@ export class Engine<S> {
         );
       const w = queue.shift() as Work;
       if (w.producer.mode === "inline") {
-        const outcome = await this.execute(spaceId, w, 1);
+        const { outcome, run } = await this.execute(spaceId, w, 1);
         const later =
           "checked" in outcome && outcome.checked.ok === "later"
             ? outcome.checked.reason
@@ -382,6 +457,7 @@ export class Engine<S> {
                 failed: `An inline producer cannot wait: ${later}`,
                 final: true,
               },
+          run,
           null,
           jobId,
         );
@@ -407,13 +483,15 @@ export class Engine<S> {
         if (
           (await this.store.stepsOf(spaceId, w.source, ["queued"])).length > 0
         )
-          return { writes: [], result: null };
+          return { events: [], result: null };
         const row: StepRow = {
           id: this.newId(),
           jobId,
           source: w.source,
           producer: w.producer.name,
           input: w.input,
+          why: w.why,
+          depth: w.depth,
           effect: null,
           state: "queued",
           attempt: 0,
@@ -425,19 +503,20 @@ export class Engine<S> {
         const src =
           (await this.store.source(spaceId, w.source)) ?? this.freshSource(w);
         return {
-          writes: [
+          events: [
             {
-              t: "source",
-              row: { ...src, producer: w.producer.name, input: w.input },
-            },
-            { t: "step", row },
-            {
-              t: "event",
               type: "StepQueued",
               payload: {
                 stepId: row.id,
                 source: w.source,
                 producer: producerId(w.producer),
+                why: w.why,
+              },
+              set: {
+                sources: [
+                  { ...src, producer: w.producer.name, input: w.input },
+                ],
+                steps: [row],
               },
             },
           ],
@@ -453,7 +532,8 @@ export class Engine<S> {
     spaceId: string,
     w: Work,
     attempt: number,
-  ): Promise<Outcome> {
+  ): Promise<{ outcome: Outcome; run: Run }> {
+    const run: Run = { id: this.newId(), used: [] };
     try {
       const src = await this.store.source(spaceId, w.source);
       // `named` tells a producer what was given up on: asked for, settled, and still absent. What is
@@ -466,25 +546,33 @@ export class Engine<S> {
         union(w.producer.reads?.(w.input) ?? [], src?.reads ?? []),
         asked,
       );
+      const facts = await this.store.current(spaceId, reads);
+      run.used = facts.map((f) => f.id);
       const ctx = makeContext({
         input: w.input,
-        facts: await this.store.current(spaceId, reads),
+        facts,
         previous: await this.store.currentBySource(spaceId, w.source),
         named,
         attempt,
         services: this.services as unknown,
-        observationId: this.newId(),
+        observationId: run.id,
         now: this.clock.now(),
       });
       const produced = await w.producer.run(ctx);
       return {
-        checked: checkProduced(w.producer, produced, (id) =>
-          this.registry.kind(id),
-        ),
+        outcome: {
+          checked: checkProduced(w.producer, produced, (id) =>
+            this.registry.kind(id),
+          ),
+        },
+        run,
       };
     } catch (e) {
       // A result that breaks its contract fails the same way every time: no retry.
-      return { failed: message(e), final: e instanceof ProducedError };
+      return {
+        outcome: { failed: message(e), final: e instanceof ProducedError },
+        run,
+      };
     }
   }
 
@@ -493,9 +581,10 @@ export class Engine<S> {
     spaceId: string,
     w: Work,
     outcome: Outcome,
+    run: Run,
     step: StepRow,
   ): Promise<void> {
-    const next = await this.record(spaceId, w, outcome, step, step.jobId);
+    const next = await this.record(spaceId, w, outcome, run, step, step.jobId);
     await this.process(spaceId, next, step.jobId);
     if (step.jobId) await this.finishJob(spaceId, step.jobId);
   }
@@ -505,14 +594,27 @@ export class Engine<S> {
     spaceId: string,
     w: Work,
     outcome: Outcome,
+    run: Run,
     step: StepRow | null,
     jobId: string | null,
   ): Promise<Work[]> {
     const pid = producerId(w.producer);
+    const observation = {
+      id: run.id,
+      producer: pid,
+      source: w.source,
+      input: w.input,
+      why: w.why,
+      used: run.used,
+    };
     const result = await this.commitRetrying(
       spaceId,
       async (now) => {
-        const writes: Write[] = [];
+        const events: NewEvent[] = [];
+        const facts: FactWrite[] = [];
+        const uncurrent: { kindName: string; key: string }[] = [];
+        const sources: SourceRow[] = [];
+        const steps: StepRow[] = [];
         const src: SourceRow =
           (await this.store.source(spaceId, w.source)) ?? this.freshSource(w);
         const declared = w.producer.reads?.(w.input) ?? [];
@@ -522,6 +624,7 @@ export class Engine<S> {
         let settled = true;
         let next: SourceRow;
         let stepState: StepRow["state"] = "done";
+        let main: NewEvent;
         const checked = "checked" in outcome ? outcome.checked : null;
 
         if (checked?.ok === true) {
@@ -536,18 +639,16 @@ export class Engine<S> {
             const was = existing.find(
               (e) => kindName(e.kind) === name && e.key === f.key,
             );
-            writes.push({
-              t: "fact",
-              fact: {
-                id: this.newId(),
-                kind: f.kind,
-                kindName: name,
-                key: f.key,
-                source: w.source,
-                value: f.value,
-                at: f.at,
-                digest: f.digest,
-              },
+            facts.push({
+              id: this.newId(),
+              observation: run.id,
+              kind: f.kind,
+              kindName: name,
+              key: f.key,
+              source: w.source,
+              value: f.value,
+              at: f.at,
+              digest: f.digest,
             });
             if (!was || was.digest !== f.digest)
               changes.push({ kind: name, key: f.key });
@@ -555,10 +656,22 @@ export class Engine<S> {
           for (const b of before) {
             const name = kindName(b.kind);
             if (!keys.some((k) => k.kind === name && k.key === b.key)) {
-              writes.push({ t: "uncurrent", kindName: name, key: b.key });
+              uncurrent.push({ kindName: name, key: b.key });
               changes.push({ kind: name, key: b.key });
             }
           }
+          main = {
+            type: "Observed",
+            payload: {
+              observation: {
+                ...observation,
+                evidence: checked.evidence,
+                cost: checked.cost,
+              },
+              changed: changes,
+              facts: checked.facts.length,
+            },
+          };
           for (const intent of checked.effects) {
             const id = digestOf([w.source, intent.name, intent.deps]);
             if (await this.store.effectExists(spaceId, id)) continue;
@@ -568,6 +681,8 @@ export class Engine<S> {
               source: w.source,
               producer: w.producer.name,
               input: null,
+              why: w.why,
+              depth: w.depth,
               effect: intent,
               state: "queued",
               attempt: 0,
@@ -577,32 +692,20 @@ export class Engine<S> {
               reason: null,
             };
             effectSteps.push(row);
-            writes.push(
-              { t: "effect", id, source: w.source, name: intent.name },
-              { t: "step", row },
-              {
-                t: "event",
-                type: "EffectQueued",
-                payload: {
-                  stepId: row.id,
-                  source: w.source,
-                  name: intent.name,
-                  deps: intent.deps,
-                },
+            events.push({
+              type: "EffectQueued",
+              payload: {
+                stepId: row.id,
+                source: w.source,
+                name: intent.name,
+                deps: intent.deps,
               },
-            );
+              set: {
+                effects: [{ id, source: w.source, name: intent.name }],
+                steps: [row],
+              },
+            });
           }
-          writes.push({
-            t: "event",
-            type: "Observed",
-            payload: {
-              source: w.source,
-              producer: pid,
-              changed: changes,
-              facts: checked.facts.length,
-              cost: checked.cost,
-            },
-          });
           // What it discovered it reads (by reporting it missing) stays read while it exists, so a
           // change to it runs this again and the next run is given it without asking.
           const discovered = union(src.reads, src.named).filter(
@@ -634,16 +737,15 @@ export class Engine<S> {
           const awaiting: FactRef[] = [];
           for (const ref of missing) {
             if (present.some((p) => same(p, ref))) continue; // it exists: reading it is enough
-            const builder = this.builderOf(ref);
+            const builder = this.builderOf(ref, "needed", w.depth + 1);
             if (!builder) continue; // nothing can build it: settled at once, given up on
             build.push(builder);
             awaiting.push(ref);
           }
-          writes.push({
-            t: "event",
+          main = {
             type: "StepMissing",
-            payload: { source: w.source, producer: pid, missing },
-          });
+            payload: { observation, missing },
+          };
           const reasked = missing.some(
             (r) =>
               src.named.some((n) => same(n, r)) &&
@@ -672,11 +774,10 @@ export class Engine<S> {
                   : "unexpected outcome";
           const failed = checked?.ok !== false;
           if (failed) stepState = "failed";
-          writes.push({
-            t: "event",
+          main = {
             type: failed ? "RunFailed" : "Attempted",
-            payload: { source: w.source, producer: pid, reason },
-          });
+            payload: { observation, reason },
+          };
           next = {
             ...src,
             reads: declared,
@@ -688,32 +789,31 @@ export class Engine<S> {
           };
         }
 
-        writes.push({ t: "source", row: next });
+        sources.push(next);
         if (step)
-          writes.push({
-            t: "step",
-            row: {
-              ...step,
-              state: stepState,
-              leaseUntil: null,
-              reason: next.lastReason,
-            },
+          steps.push({
+            ...step,
+            state: stepState,
+            leaseUntil: null,
+            reason: next.lastReason,
           });
 
         // Waiters: sources whose awaited facts this run built, or gave up on.
         const settles = (r: FactRef) =>
           changes.some((c) => same(c, r)) ||
-          (settled && this.builderOf(r)?.source === w.source);
+          (settled && this.builderOf(r, "needed", 0)?.source === w.source);
         const work: Work[] = [...build];
+        const deeper = w.depth + 1;
         for (const other of await this.store.sources(spaceId)) {
           if (other.source === w.source) continue;
           const reads = union(other.reads, other.named);
           const rest = other.awaiting.filter((r) => !settles(r));
           if (rest.length !== other.awaiting.length) {
-            writes.push({ t: "source", row: { ...other, awaiting: rest } });
-            if (rest.length === 0) this.pushWork(work, other);
+            sources.push({ ...other, awaiting: rest });
+            if (rest.length === 0)
+              this.pushWork(work, other, "dependent", deeper);
           } else if (reads.some((r) => changes.some((c) => matches(r, c)))) {
-            this.pushWork(work, other);
+            this.pushWork(work, other, "dependent", deeper);
           }
         }
         // Standing producers that never ran start when a fact they read first appears.
@@ -730,29 +830,66 @@ export class Engine<S> {
           )
             continue;
           if (!(await this.store.source(spaceId, source)))
-            work.push({ source, producer: p, input });
+            work.push({
+              source,
+              producer: p,
+              input,
+              why: "dependent",
+              depth: deeper,
+            });
         }
-        // The job sums what its runs did.
+
+        // The job sums what its runs did, and stops spreading past its caps.
         const job = jobId ? await this.store.job(spaceId, jobId) : null;
+        let allowed = work;
         if (job) {
           const o = job.outcome;
+          const runs = o.runs + 1;
+          const reasons = next.lastReason ? [next.lastReason] : [];
+          allowed = [];
+          let capped = 0;
+          for (const x of work) {
+            const tooDeep = x.depth > this.limits.maxDepth;
+            const tooMany = runs + allowed.length >= this.limits.maxJobRuns;
+            if (tooDeep || tooMany) {
+              capped += 1;
+              reasons.push(
+                tooDeep
+                  ? `Stopped at depth ${this.limits.maxDepth}: ${x.source} not run`
+                  : `Stopped at ${this.limits.maxJobRuns} runs: ${x.source} not run`,
+              );
+            } else allowed.push(x);
+          }
           const failed = stepState === "failed";
-          const reason = next.lastReason;
-          writes.push({
-            t: "job",
-            row: {
-              ...job,
-              outcome: {
-                runs: o.runs + 1,
-                changed: o.changed + changes.length,
-                failed: o.failed + (failed ? 1 : 0),
-                cost: o.cost + (checked?.ok === true ? (checked.cost ?? 0) : 0),
-                reasons: reason ? [...o.reasons, reason].slice(-5) : o.reasons,
+          main.set = {
+            ...main.set,
+            jobs: [
+              {
+                ...job,
+                outcome: {
+                  runs,
+                  changed: o.changed + changes.length,
+                  failed: o.failed + (failed ? 1 : 0),
+                  cost:
+                    o.cost + (checked?.ok === true ? (checked.cost ?? 0) : 0),
+                  reasons: [...o.reasons, ...reasons].slice(-5),
+                  capped: (o.capped ?? 0) + capped,
+                },
               },
-            },
-          });
+            ],
+          };
         }
-        return { writes, result: { work, effectSteps } };
+        main.set = {
+          ...main.set,
+          ...(facts.length ? { facts } : {}),
+          ...(uncurrent.length ? { uncurrent } : {}),
+          sources,
+          ...(steps.length ? { steps } : {}),
+        };
+        return {
+          events: [main, ...events],
+          result: { work: allowed, effectSteps },
+        };
       },
       jobId,
     );
@@ -780,7 +917,7 @@ export class Engine<S> {
    * The run that builds a missing fact: its kind's builder, with props for its key. A builder's
    * source must depend on its props only, so the same fact always names the same source.
    */
-  private builderOf(ref: FactRef): Work | null {
+  private builderOf(ref: FactRef, why: StepWhy, depth: number): Work | null {
     if (ref.key === EVERY) return null;
     const builder = this.registry.builder(ref.kind);
     const producer = builder && this.registry.producer(builder.producer);
@@ -790,6 +927,8 @@ export class Engine<S> {
       source: producer.source(input, ""),
       producer: producer as Producer<unknown, unknown>,
       input,
+      why,
+      depth,
     };
   }
 
@@ -805,15 +944,15 @@ export class Engine<S> {
       spaceId,
       async (now) => {
         const current = await this.store.step(stepId);
-        if (!current) return { writes: [], result: null };
+        if (!current) return { events: [], result: null };
         const leaseLive =
           current.state === "running" &&
           current.leaseUntil !== null &&
           current.leaseUntil > now;
         if (current.state === "done" || current.state === "failed" || leaseLive)
-          return { writes: [], result: null };
+          return { events: [], result: null };
         if (current.state === "queued" && current.dueAt > now)
-          return { writes: [], result: null };
+          return { events: [], result: null };
         const step: StepRow = {
           ...stripSpace(current),
           state: "running",
@@ -821,12 +960,11 @@ export class Engine<S> {
           leaseUntil: addSeconds(now, this.limits.leaseSeconds),
         };
         return {
-          writes: [
-            { t: "step", row: step },
+          events: [
             {
-              t: "event",
               type: "StepStarted",
               payload: { stepId, source: step.source, attempt: step.attempt },
+              set: { steps: [step] },
             },
           ],
           result: { spaceId, step },
@@ -854,10 +992,8 @@ export class Engine<S> {
           reason,
         };
         return {
-          writes: [
-            { t: "step", row },
+          events: [
             {
-              t: "event",
               type: "StepDeferred",
               payload: {
                 stepId: step.id,
@@ -865,6 +1001,7 @@ export class Engine<S> {
                 reason,
                 waitSeconds,
               },
+              set: { steps: [row] },
             },
           ],
           result: true,
@@ -905,36 +1042,26 @@ export class Engine<S> {
     await this.commitRetrying(
       spaceId,
       async () => ({
-        writes: [
+        events: [
           {
-            t: "step",
-            row: {
-              ...step,
-              state: failure ? "failed" : "done",
-              leaseUntil: null,
-              reason: failure,
+            type: failure ? "EffectFailed" : "EffectDone",
+            payload: {
+              stepId: step.id,
+              name: intent.name,
+              deps: intent.deps,
+              ...(failure ? { reason: failure } : {}),
             },
-          },
-          failure
-            ? {
-                t: "event",
-                type: "EffectFailed",
-                payload: {
-                  stepId: step.id,
-                  name: intent.name,
-                  deps: intent.deps,
+            set: {
+              steps: [
+                {
+                  ...step,
+                  state: failure ? "failed" : "done",
+                  leaseUntil: null,
                   reason: failure,
                 },
-              }
-            : {
-                t: "event",
-                type: "EffectDone",
-                payload: {
-                  stepId: step.id,
-                  name: intent.name,
-                  deps: intent.deps,
-                },
-              },
+              ],
+            },
+          },
         ],
         result: true,
       }),
@@ -948,19 +1075,18 @@ export class Engine<S> {
       spaceId,
       async (now) => {
         const job = await this.store.job(spaceId, jobId);
-        if (!job || job.finishedAt) return { writes: [], result: null };
+        if (!job || job.finishedAt) return { events: [], result: null };
         const pending = await this.store.stepsOfJob(spaceId, jobId, [
           "queued",
           "running",
         ]);
-        if (pending.length > 0) return { writes: [], result: null };
+        if (pending.length > 0) return { events: [], result: null };
         return {
-          writes: [
-            { t: "job", row: { ...job, finishedAt: now } },
+          events: [
             {
-              t: "event",
               type: "JobFinished",
               payload: { jobId, outcome: job.outcome },
+              set: { jobs: [{ ...job, finishedAt: now }] },
             },
           ],
           result: null,
@@ -972,22 +1098,36 @@ export class Engine<S> {
 
   // --- helpers --------------------------------------------------------------------------------
 
-  /** Load, decide, commit; again from the top when another commit landed first. */
+  /**
+   * Load, decide, commit; again from the top when another commit landed first. A decision is a list
+   * of events; each is stored with the state it sets, followed by the projection writes evolve
+   * derives from it, so committing and replaying write the same rows.
+   */
   private async commitRetrying<T>(
     spaceId: string,
-    decide: (now: string) => Promise<{ writes: Write[]; result: T }>,
+    decide: (now: string) => Promise<{ events: NewEvent[]; result: T }>,
     jobId: string | null = null,
   ): Promise<T> {
     for (let i = 0; i <= this.limits.commitRetries; i++) {
       const head = await this.store.head(spaceId);
       const now = this.clock.now();
-      const decided = await decide(now);
-      const { result } = decided;
-      // Every event a job causes carries its id.
-      const writes = decided.writes.map((w) =>
-        w.t === "event" && w.jobId === undefined ? { ...w, jobId } : w,
-      );
-      if (writes.length === 0) return result;
+      const { events, result } = await decide(now);
+      if (events.length === 0) return result;
+      // A space's first event records which projections it is written for.
+      if (head === 0) {
+        const [first] = events as [NewEvent];
+        events[0] = {
+          ...first,
+          set: { ...first.set, version: PROJECTION_VERSION },
+        };
+      }
+      const writes: Write[] = [];
+      for (const e of events) {
+        const payload = e.set ? { ...e.payload, set: e.set } : e.payload;
+        // Every event a job causes carries its id.
+        writes.push({ t: "event", type: e.type, payload, jobId });
+        writes.push(...evolve({ payload }));
+      }
       if (await this.store.commit(spaceId, head, now, writes)) return result;
     }
     throw new EngineError(
@@ -1001,19 +1141,21 @@ export class Engine<S> {
     return p as Producer<unknown, unknown>;
   }
 
-  private workOf(row: SourceRow): Work | null {
+  private workOf(row: SourceRow, why: StepWhy, depth: number): Work | null {
     const p = this.registry.producer(row.producer);
     return p
       ? {
           source: row.source,
           producer: p as Producer<unknown, unknown>,
           input: row.input,
+          why,
+          depth,
         }
       : null;
   }
 
-  private pushWork(work: Work[], row: SourceRow) {
-    const w = this.workOf(row);
+  private pushWork(work: Work[], row: SourceRow, why: StepWhy, depth: number) {
+    const w = this.workOf(row, why, depth);
     if (w && !work.some((x) => x.source === w.source)) work.push(w);
   }
 

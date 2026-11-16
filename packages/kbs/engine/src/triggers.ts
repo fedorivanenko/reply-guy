@@ -54,6 +54,8 @@ export interface JobOutcome {
   cost: number;
   /** The last few failure reasons. */
   reasons: string[];
+  /** Runs it did not make because a cap (depth, steps) was reached. */
+  capped: number;
 }
 
 export interface JobRow {
@@ -71,4 +73,5 @@ export const emptyOutcome = (): JobOutcome => ({
   failed: 0,
   cost: 0,
   reasons: [],
+  capped: 0,
 });

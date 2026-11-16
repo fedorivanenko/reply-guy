@@ -110,6 +110,7 @@ describe("kbs on D1", () => {
       t: "fact" as const,
       fact: {
         id: `f-${key}`,
+        observation: "o",
         kind: "x@1",
         kindName: "x",
         key,

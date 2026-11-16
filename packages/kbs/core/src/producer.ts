@@ -21,8 +21,17 @@ export interface EffectIntent {
 
 /** What a run returned. */
 export type Produced =
-  /** Facts, and effects to run once they are committed. */
-  | { ok: true; facts: NewFact[]; effects?: EffectIntent[]; cost?: number }
+  /**
+   * Facts, and effects to run once they are committed. `evidence` names the outside record the
+   * facts rest on (an X request id), so a fact can be traced past the run to what it saw.
+   */
+  | {
+      ok: true;
+      facts: NewFact[];
+      effects?: EffectIntent[];
+      cost?: number;
+      evidence?: string;
+    }
   /** An answer that saw nothing: the source's facts stay as they were, its attempt is recorded. */
   | { ok: false; reason: string }
   /** Facts it found it needs and was not given: the engine builds them, then runs it again. */

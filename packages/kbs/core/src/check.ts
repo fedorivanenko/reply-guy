@@ -16,6 +16,7 @@ export type CheckedProduced =
       facts: CheckedFact[];
       effects: EffectIntent[];
       cost: number | null;
+      evidence: string | null;
     }
   | Exclude<Produced, { ok: true }>;
 
@@ -104,5 +105,11 @@ export function checkProduced(
   }
 
   if (problems.length > 0) throw new ProducedError(producer.name, problems);
-  return { ok: true, facts, effects, cost: produced.cost ?? null };
+  return {
+    ok: true,
+    facts,
+    effects,
+    cost: produced.cost ?? null,
+    evidence: produced.evidence ?? null,
+  };
 }

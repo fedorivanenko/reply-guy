@@ -10,7 +10,8 @@ import {
   newFact,
   ref,
 } from "@kbs/core";
-import { CLOCK, invalidate, type Store } from "@kbs/engine";
+import { CLOCK, invalidate, type Limits, type Store } from "@kbs/engine";
+import { sql } from "kysely";
 import { z } from "zod";
 import { testEngine } from "./index.ts";
 
@@ -76,6 +77,7 @@ const numberSet = defineProducer({
       input.n === null
         ? []
         : [newFact(numberKind, input.key, { n: input.n }, now)],
+    evidence: `typed by hand: ${input.key}`,
   }),
 });
 
@@ -186,11 +188,16 @@ const services = (plan: Services["plan"] = {}): Services => ({
   delivered: [],
 });
 
-async function setup(mode: "inline" | "queued", plan: Services["plan"] = {}) {
+async function setup(
+  mode: "inline" | "queued",
+  plan: Services["plan"] = {},
+  limits?: Partial<Limits>,
+) {
   const s = services(plan);
   const t = await testEngine({
     registry: world(mode),
     services: s,
+    ...(limits ? { limits } : {}),
     effects: {
       announce: async (intent, ctx) => {
         ctx.services.delivered.push(intent.payload);
@@ -424,5 +431,103 @@ describe("engine", () => {
     const { engine, run } = await setup("inline");
     await assert.rejects(run("u", "number.set", { key: 1 }));
     assert.deepEqual(await engine.jobs("u"), []);
+  });
+});
+
+// Every projection is a function of the log: what a commit writes, a replay writes again.
+const TABLES = [
+  ["kbs_facts", "id"],
+  ["kbs_current", "kind_name, key"],
+  ["kbs_sources", "source"],
+  ["kbs_steps", "id"],
+  ["kbs_effects", "id"],
+  ["kbs_jobs", "id"],
+] as const;
+
+async function snapshot(db: Awaited<ReturnType<typeof setup>>["db"]) {
+  const out: Record<string, unknown[]> = {};
+  for (const [table, order] of TABLES) {
+    const { rows } = await sql
+      .raw(`select * from ${table} where space_id = 'u' order by ${order}`)
+      .execute(db);
+    out[table] = rows;
+  }
+  return out;
+}
+
+describe("log", () => {
+  it("rebuilds every projection from the log alone", async () => {
+    const { engine, run, drain, clock, db } = await setup("queued", {
+      b: ["throw", "ok"],
+    });
+    await run("u", "number.set", { key: "a", n: 200 });
+    await run("u", "number.set", { key: "b", n: 3 });
+    await drain();
+    clock.advance(61);
+    await drain();
+    await run("u", "number.set", { key: "a", n: null });
+    await drain();
+    const before = await snapshot(db);
+    assert.ok((before.kbs_facts ?? []).length > 0);
+
+    assert.deepEqual(await engine.rebuild("u"), {
+      events: (await engine.events("u")).length - 1,
+    });
+    assert.deepEqual(await snapshot(db), before);
+    assert.equal((await engine.events("u")).at(-1)?.type, "ProjectionsRebuilt");
+  });
+
+  it("knows when a space's projections were written by an older evolve", async () => {
+    const { engine, run, db } = await setup("inline");
+    assert.equal(await engine.projectionsCurrent("u"), true, "a new space");
+    await run("u", "number.set", { key: "a", n: 1 });
+    assert.equal(await engine.projectionsCurrent("u"), true);
+    await sql`update kbs_spaces set projection_version = 0`.execute(db);
+    assert.equal(await engine.projectionsCurrent("u"), false);
+    await engine.rebuild("u");
+    assert.equal(await engine.projectionsCurrent("u"), true);
+  });
+
+  it("every fact names its observation, which names what it read and why it ran", async () => {
+    const { engine, run, db } = await setup("inline");
+    await run("u", "number.set", { key: "a", n: 2 });
+    type Obs = {
+      id: string;
+      producer: string;
+      why: string;
+      used: string[];
+      evidence: string | null;
+    };
+    const observed = (await engine.events("u"))
+      .filter((e) => e.type === "Observed")
+      .map((e) => (e.payload as { observation: Obs }).observation);
+    const by = (producer: string) =>
+      observed.find((o) => o.producer === producer) as Obs;
+    const facts = await db
+      .selectFrom("kbs_facts")
+      .select(["id", "kind_name", "observation_id"])
+      .execute();
+    const fact = (kind: string) => facts.find((f) => f.kind_name === kind);
+
+    assert.equal(by("number.set@1").why, "requested");
+    assert.equal(by("number.set@1").evidence, "typed by hand: a");
+    assert.equal(fact("number")?.observation_id, by("number.set@1").id);
+    assert.equal(by("double@1").why, "needed", "the total asked for it");
+    assert.deepEqual(by("double@1").used, [fact("number")?.id]);
+    assert.equal(fact("double")?.observation_id, by("double@1").id);
+    assert.equal(fact("total")?.observation_id, by("total@1").id);
+  });
+
+  it("stops spreading past its depth, and says so", async () => {
+    const { engine, run, totalOf } = await setup("inline", {}, { maxDepth: 1 });
+    const { jobId } = await run("u", "number.set", { key: "a", n: 2 });
+    const job = await engine.job("u", jobId);
+    assert.equal(await totalOf(), undefined, "the double is two hops away");
+    assert.ok((job?.outcome.capped ?? 0) > 0);
+    assert.ok(
+      job?.outcome.reasons.some((r) => r.startsWith("Stopped at depth 1")),
+      JSON.stringify(job?.outcome.reasons),
+    );
+    assert.ok(job?.finishedAt);
   });
 });

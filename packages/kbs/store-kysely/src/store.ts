@@ -2,9 +2,12 @@ import { EVERY, type FactRef } from "@kbs/core";
 import type {
   CurrentFact,
   JobRow,
+  ProjectionWrite,
+  Replay,
   SourceRow,
   StepRow,
   StepState,
+  StepWhy,
   Store,
   StoredEvent,
   Write,
@@ -20,8 +23,8 @@ import type {
 
 // The Store on Kysely: reads are ordinary queries; a commit is a list of compiled queries handed to
 // `atomic`, which the platform runs all at once or not at all (D1's batch(), BEGIN/COMMIT elsewhere).
-// The first queries insert the commit's events at head + 1 and on: if another commit took that seq,
-// the primary key refuses it and nothing applies.
+// The first query inserts the commit's first event at head + 1: if another commit took that seq, the
+// primary key refuses it and nothing applies. Each event is followed by the projection writes it sets.
 
 /** Runs every query or none. Throws when any fails. */
 export type Atomic = (queries: CompiledQuery[]) => Promise<void>;
@@ -60,6 +63,8 @@ const toStep = (r: Selectable<StepsTable>): StepRow & { spaceId: string } => ({
   source: r.source,
   producer: r.producer,
   input: parse(r.input),
+  why: r.why as StepWhy,
+  depth: r.depth,
   effect: parse(r.effect),
   state: r.state as StepState,
   attempt: r.attempt,
@@ -102,6 +107,15 @@ export class KyselyStore implements Store {
       .distinct()
       .execute();
     return rows.map((r) => r.space_id);
+  }
+
+  async projectionVersion(spaceId: string): Promise<number | null> {
+    const row = await this.db
+      .selectFrom("kbs_spaces")
+      .select("projection_version")
+      .where("space_id", "=", spaceId)
+      .executeTakeFirst();
+    return row ? Number(row.projection_version) : null;
   }
 
   async current(spaceId: string, refs: FactRef[]): Promise<CurrentFact[]> {
@@ -298,173 +312,57 @@ export class KyselyStore implements Store {
     at: string,
     writes: Write[],
   ): Promise<boolean> {
+    if (writes[0]?.t !== "event")
+      throw new Error("A commit starts with an event: it is the guard");
     const queries: CompiledQuery[] = [];
     let seq = expectedHead;
-    // Events first: the first insert is the guard.
     for (const w of writes) {
-      if (w.t !== "event") continue;
-      seq += 1;
-      queries.push(
-        this.db
-          .insertInto("kbs_events")
-          .values({
-            space_id: spaceId,
-            seq,
-            job_id: w.jobId ?? null,
-            at,
-            type: w.type,
-            payload: json(w.payload),
-          })
-          .compile(),
-      );
+      if (w.t === "event") {
+        seq += 1;
+        queries.push(this.eventQuery(spaceId, seq, at, w, w.jobId ?? null));
+      } else queries.push(...this.projection(spaceId, seq, at, w));
     }
-    if (seq === expectedHead)
-      throw new Error("A commit needs at least one event");
+    return this.run(spaceId, expectedHead, queries);
+  }
 
-    for (const w of writes) {
-      switch (w.t) {
-        case "event":
-          break;
-        case "fact": {
-          const f = w.fact;
-          queries.push(
-            this.db
-              .insertInto("kbs_facts")
-              .values({
-                id: f.id,
-                space_id: spaceId,
-                seq,
-                kind: f.kind,
-                kind_name: f.kindName,
-                key: f.key,
-                source: f.source,
-                value: json(f.value),
-                at: f.at,
-                digest: f.digest,
-              })
-              .compile(),
-          );
-          const current = {
-            kind: f.kind,
-            fact_id: f.id,
-            source: f.source,
-            value: json(f.value),
-            at: f.at,
-            digest: f.digest,
-          };
-          queries.push(
-            this.db
-              .insertInto("kbs_current")
-              .values({
-                space_id: spaceId,
-                kind_name: f.kindName,
-                key: f.key,
-                ...current,
-              })
-              .onConflict((oc) =>
-                oc
-                  .columns(["space_id", "kind_name", "key"])
-                  .doUpdateSet(current),
-              )
-              .compile(),
-          );
-          break;
-        }
-        case "uncurrent":
-          queries.push(
-            this.db
-              .deleteFrom("kbs_current")
-              .where("space_id", "=", spaceId)
-              .where("kind_name", "=", w.kindName)
-              .where("key", "=", w.key)
-              .compile(),
-          );
-          break;
-        case "source": {
-          const r = w.row;
-          const row = {
-            producer: r.producer,
-            input: json(r.input),
-            reads: json(r.reads),
-            awaiting: json(r.awaiting),
-            named: json(r.named),
-            rounds: r.rounds,
-            last_attempt_at: r.lastAttemptAt,
-            last_ok_at: r.lastOkAt,
-            last_reason: r.lastReason,
-          };
-          queries.push(
-            this.db
-              .insertInto("kbs_sources")
-              .values({ space_id: spaceId, source: r.source, ...row })
-              .onConflict((oc) =>
-                oc.columns(["space_id", "source"]).doUpdateSet(row),
-              )
-              .compile(),
-          );
-          break;
-        }
-        case "step": {
-          const r = w.row;
-          const row = {
-            job_id: r.jobId,
-            source: r.source,
-            producer: r.producer,
-            input: json(r.input),
-            effect: r.effect === null ? null : json(r.effect),
-            state: r.state,
-            attempt: r.attempt,
-            due_at: r.dueAt,
-            sent_at: r.sentAt,
-            lease_until: r.leaseUntil,
-            reason: r.reason,
-          };
-          queries.push(
-            this.db
-              .insertInto("kbs_steps")
-              .values({ id: r.id, space_id: spaceId, ...row })
-              .onConflict((oc) => oc.column("id").doUpdateSet(row))
-              .compile(),
-          );
-          break;
-        }
-        case "effect":
-          queries.push(
-            this.db
-              .insertInto("kbs_effects")
-              .values({
-                space_id: spaceId,
-                id: w.id,
-                source: w.source,
-                name: w.name,
-                at,
-              })
-              .onConflict((oc) => oc.columns(["space_id", "id"]).doNothing())
-              .compile(),
-          );
-          break;
-        case "job": {
-          const r = w.row;
-          const row = {
-            trigger: json(r.trigger),
-            started_at: r.startedAt,
-            finished_at: r.finishedAt,
-            outcome: json(r.outcome),
-          };
-          queries.push(
-            this.db
-              .insertInto("kbs_jobs")
-              .values({ space_id: spaceId, id: r.id, ...row })
-              .onConflict((oc) =>
-                oc.columns(["space_id", "id"]).doUpdateSet(row),
-              )
-              .compile(),
-          );
-          break;
-        }
-      }
-    }
+  async rebuild(
+    spaceId: string,
+    expectedHead: number,
+    at: string,
+    event: { type: string; payload: unknown },
+    replay: Replay[],
+    after: ProjectionWrite[],
+  ): Promise<boolean> {
+    const seq = expectedHead + 1;
+    const queries: CompiledQuery[] = [
+      this.eventQuery(spaceId, seq, at, event, null),
+      ...(
+        [
+          "kbs_facts",
+          "kbs_current",
+          "kbs_sources",
+          "kbs_steps",
+          "kbs_effects",
+          "kbs_jobs",
+          "kbs_spaces",
+        ] as const
+      ).map((t) =>
+        this.db.deleteFrom(t).where("space_id", "=", spaceId).compile(),
+      ),
+    ];
+    for (const r of replay)
+      for (const w of r.writes)
+        queries.push(...this.projection(spaceId, r.seq, r.at, w));
+    for (const w of after)
+      queries.push(...this.projection(spaceId, seq, at, w));
+    return this.run(spaceId, expectedHead, queries);
+  }
 
+  private async run(
+    spaceId: string,
+    expectedHead: number,
+    queries: CompiledQuery[],
+  ): Promise<boolean> {
     try {
       await this.atomic(queries);
       return true;
@@ -472,6 +370,177 @@ export class KyselyStore implements Store {
       // Lost the race: someone else's commit holds the seq. Anything else is a real failure.
       if ((await this.head(spaceId)) !== expectedHead) return false;
       throw e;
+    }
+  }
+
+  private eventQuery(
+    spaceId: string,
+    seq: number,
+    at: string,
+    e: { type: string; payload: unknown },
+    jobId: string | null,
+  ): CompiledQuery {
+    return this.db
+      .insertInto("kbs_events")
+      .values({
+        space_id: spaceId,
+        seq,
+        job_id: jobId,
+        at,
+        type: e.type,
+        payload: json(e.payload),
+      })
+      .compile();
+  }
+
+  /** The queries one projection write needs, for the event at `seq`. */
+  private projection(
+    spaceId: string,
+    seq: number,
+    at: string,
+    w: ProjectionWrite,
+  ): CompiledQuery[] {
+    switch (w.t) {
+      case "fact": {
+        const f = w.fact;
+        const current = {
+          kind: f.kind,
+          fact_id: f.id,
+          source: f.source,
+          value: json(f.value),
+          at: f.at,
+          digest: f.digest,
+        };
+        return [
+          this.db
+            .insertInto("kbs_facts")
+            .values({
+              id: f.id,
+              space_id: spaceId,
+              seq,
+              observation_id: f.observation,
+              kind: f.kind,
+              kind_name: f.kindName,
+              key: f.key,
+              source: f.source,
+              value: json(f.value),
+              at: f.at,
+              digest: f.digest,
+            })
+            .compile(),
+          this.db
+            .insertInto("kbs_current")
+            .values({
+              space_id: spaceId,
+              kind_name: f.kindName,
+              key: f.key,
+              ...current,
+            })
+            .onConflict((oc) =>
+              oc.columns(["space_id", "kind_name", "key"]).doUpdateSet(current),
+            )
+            .compile(),
+        ];
+      }
+      case "uncurrent":
+        return [
+          this.db
+            .deleteFrom("kbs_current")
+            .where("space_id", "=", spaceId)
+            .where("kind_name", "=", w.kindName)
+            .where("key", "=", w.key)
+            .compile(),
+        ];
+      case "source": {
+        const r = w.row;
+        const row = {
+          producer: r.producer,
+          input: json(r.input),
+          reads: json(r.reads),
+          awaiting: json(r.awaiting),
+          named: json(r.named),
+          rounds: r.rounds,
+          last_attempt_at: r.lastAttemptAt,
+          last_ok_at: r.lastOkAt,
+          last_reason: r.lastReason,
+        };
+        return [
+          this.db
+            .insertInto("kbs_sources")
+            .values({ space_id: spaceId, source: r.source, ...row })
+            .onConflict((oc) =>
+              oc.columns(["space_id", "source"]).doUpdateSet(row),
+            )
+            .compile(),
+        ];
+      }
+      case "step": {
+        const r = w.row;
+        const row = {
+          job_id: r.jobId,
+          source: r.source,
+          producer: r.producer,
+          input: json(r.input),
+          why: r.why,
+          depth: r.depth,
+          effect: r.effect === null ? null : json(r.effect),
+          state: r.state,
+          attempt: r.attempt,
+          due_at: r.dueAt,
+          sent_at: r.sentAt,
+          lease_until: r.leaseUntil,
+          reason: r.reason,
+        };
+        return [
+          this.db
+            .insertInto("kbs_steps")
+            .values({ id: r.id, space_id: spaceId, ...row })
+            .onConflict((oc) => oc.column("id").doUpdateSet(row))
+            .compile(),
+        ];
+      }
+      case "effect":
+        return [
+          this.db
+            .insertInto("kbs_effects")
+            .values({
+              space_id: spaceId,
+              id: w.id,
+              source: w.source,
+              name: w.name,
+              at,
+            })
+            .onConflict((oc) => oc.columns(["space_id", "id"]).doNothing())
+            .compile(),
+        ];
+      case "job": {
+        const r = w.row;
+        const row = {
+          trigger: json(r.trigger),
+          started_at: r.startedAt,
+          finished_at: r.finishedAt,
+          outcome: json(r.outcome),
+        };
+        return [
+          this.db
+            .insertInto("kbs_jobs")
+            .values({ space_id: spaceId, id: r.id, ...row })
+            .onConflict((oc) => oc.columns(["space_id", "id"]).doUpdateSet(row))
+            .compile(),
+        ];
+      }
+      case "version":
+        return [
+          this.db
+            .insertInto("kbs_spaces")
+            .values({ space_id: spaceId, projection_version: w.version })
+            .onConflict((oc) =>
+              oc
+                .column("space_id")
+                .doUpdateSet({ projection_version: w.version }),
+            )
+            .compile(),
+        ];
     }
   }
 }
