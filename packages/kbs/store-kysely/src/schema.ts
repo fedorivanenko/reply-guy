@@ -1,0 +1,196 @@
+import type { Kysely } from "kysely";
+
+// kbs's tables, in SQL every dialect shares: text, integers, no JSON types (JSON is stored as text),
+// no dialect-only clauses. Every row is keyed by its space.
+
+export interface EventsTable {
+  space_id: string;
+  seq: number;
+  at: string;
+  type: string;
+  payload: string;
+}
+
+export interface FactsTable {
+  id: string;
+  space_id: string;
+  seq: number;
+  kind: string;
+  kind_name: string;
+  key: string;
+  source: string;
+  value: string;
+  at: string;
+  digest: string;
+}
+
+export interface CurrentTable {
+  space_id: string;
+  kind_name: string;
+  key: string;
+  kind: string;
+  fact_id: string;
+  source: string;
+  value: string;
+  at: string;
+  digest: string;
+}
+
+export interface SourcesTable {
+  space_id: string;
+  source: string;
+  producer: string;
+  input: string;
+  reads: string;
+  awaiting: string;
+  named: string;
+  rounds: number;
+  last_attempt_at: string | null;
+  last_ok_at: string | null;
+  last_reason: string | null;
+}
+
+export interface StepsTable {
+  id: string;
+  space_id: string;
+  source: string;
+  producer: string;
+  input: string;
+  effect: string | null;
+  state: string;
+  attempt: number;
+  due_at: string;
+  sent_at: string | null;
+  lease_until: string | null;
+  reason: string | null;
+}
+
+export interface EffectsTable {
+  space_id: string;
+  id: string;
+  source: string;
+  name: string;
+  at: string;
+}
+
+export interface KbsDatabase {
+  kbs_events: EventsTable;
+  kbs_facts: FactsTable;
+  kbs_current: CurrentTable;
+  kbs_sources: SourcesTable;
+  kbs_steps: StepsTable;
+  kbs_effects: EffectsTable;
+}
+
+/** Creates kbs's tables and indexes when they are not there. */
+export async function createSchema(db: Kysely<KbsDatabase>): Promise<void> {
+  await db.schema
+    .createTable("kbs_events")
+    .ifNotExists()
+    .addColumn("space_id", "text", (c) => c.notNull())
+    .addColumn("seq", "integer", (c) => c.notNull())
+    .addColumn("at", "text", (c) => c.notNull())
+    .addColumn("type", "text", (c) => c.notNull())
+    .addColumn("payload", "text", (c) => c.notNull())
+    .addPrimaryKeyConstraint("kbs_events_pk", ["space_id", "seq"])
+    .execute();
+
+  await db.schema
+    .createTable("kbs_facts")
+    .ifNotExists()
+    .addColumn("id", "text", (c) => c.primaryKey())
+    .addColumn("space_id", "text", (c) => c.notNull())
+    .addColumn("seq", "integer", (c) => c.notNull())
+    .addColumn("kind", "text", (c) => c.notNull())
+    .addColumn("kind_name", "text", (c) => c.notNull())
+    .addColumn("key", "text", (c) => c.notNull())
+    .addColumn("source", "text", (c) => c.notNull())
+    .addColumn("value", "text", (c) => c.notNull())
+    .addColumn("at", "text", (c) => c.notNull())
+    .addColumn("digest", "text", (c) => c.notNull())
+    .execute();
+
+  await db.schema
+    .createTable("kbs_current")
+    .ifNotExists()
+    .addColumn("space_id", "text", (c) => c.notNull())
+    .addColumn("kind_name", "text", (c) => c.notNull())
+    .addColumn("key", "text", (c) => c.notNull())
+    .addColumn("kind", "text", (c) => c.notNull())
+    .addColumn("fact_id", "text", (c) => c.notNull())
+    .addColumn("source", "text", (c) => c.notNull())
+    .addColumn("value", "text", (c) => c.notNull())
+    .addColumn("at", "text", (c) => c.notNull())
+    .addColumn("digest", "text", (c) => c.notNull())
+    .addPrimaryKeyConstraint("kbs_current_pk", ["space_id", "kind_name", "key"])
+    .execute();
+  await db.schema
+    .createIndex("kbs_current_source")
+    .ifNotExists()
+    .on("kbs_current")
+    .columns(["space_id", "source"])
+    .execute();
+  await db.schema
+    .createIndex("kbs_current_at")
+    .ifNotExists()
+    .on("kbs_current")
+    .columns(["kind_name", "at"])
+    .execute();
+
+  await db.schema
+    .createTable("kbs_sources")
+    .ifNotExists()
+    .addColumn("space_id", "text", (c) => c.notNull())
+    .addColumn("source", "text", (c) => c.notNull())
+    .addColumn("producer", "text", (c) => c.notNull())
+    .addColumn("input", "text", (c) => c.notNull())
+    .addColumn("reads", "text", (c) => c.notNull())
+    .addColumn("awaiting", "text", (c) => c.notNull())
+    .addColumn("named", "text", (c) => c.notNull())
+    .addColumn("rounds", "integer", (c) => c.notNull())
+    .addColumn("last_attempt_at", "text")
+    .addColumn("last_ok_at", "text")
+    .addColumn("last_reason", "text")
+    .addPrimaryKeyConstraint("kbs_sources_pk", ["space_id", "source"])
+    .execute();
+
+  await db.schema
+    .createTable("kbs_steps")
+    .ifNotExists()
+    .addColumn("id", "text", (c) => c.primaryKey())
+    .addColumn("space_id", "text", (c) => c.notNull())
+    .addColumn("source", "text", (c) => c.notNull())
+    .addColumn("producer", "text", (c) => c.notNull())
+    .addColumn("input", "text", (c) => c.notNull())
+    .addColumn("effect", "text")
+    .addColumn("state", "text", (c) => c.notNull())
+    .addColumn("attempt", "integer", (c) => c.notNull())
+    .addColumn("due_at", "text", (c) => c.notNull())
+    .addColumn("sent_at", "text")
+    .addColumn("lease_until", "text")
+    .addColumn("reason", "text")
+    .execute();
+  await db.schema
+    .createIndex("kbs_steps_source")
+    .ifNotExists()
+    .on("kbs_steps")
+    .columns(["space_id", "source", "state"])
+    .execute();
+  await db.schema
+    .createIndex("kbs_steps_due")
+    .ifNotExists()
+    .on("kbs_steps")
+    .columns(["state", "due_at"])
+    .execute();
+
+  await db.schema
+    .createTable("kbs_effects")
+    .ifNotExists()
+    .addColumn("space_id", "text", (c) => c.notNull())
+    .addColumn("id", "text", (c) => c.notNull())
+    .addColumn("source", "text", (c) => c.notNull())
+    .addColumn("name", "text", (c) => c.notNull())
+    .addColumn("at", "text", (c) => c.notNull())
+    .addPrimaryKeyConstraint("kbs_effects_pk", ["space_id", "id"])
+    .execute();
+}

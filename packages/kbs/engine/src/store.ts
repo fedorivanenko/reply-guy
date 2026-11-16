@@ -1,0 +1,133 @@
+import type { EffectIntent, FactIn, FactRef } from "@kbs/core";
+
+// The store port: everything the engine keeps, as rows. Reads are async and may run anywhere. Writes
+// go through one atomic commit per decision, guarded by the space's head: a commit lands only if no
+// other commit to the space landed since the head was read. The engine never holds a transaction.
+
+/** A current fact, as the engine reads it. */
+export interface CurrentFact extends FactIn {
+  source: string;
+  digest: string;
+}
+
+/** What the engine remembers about one source: how to run it again, and what it waits for. */
+export interface SourceRow {
+  source: string;
+  producer: string;
+  input: unknown;
+  /** What its last run read: its declared reads and every ref it reported missing in this round. */
+  reads: FactRef[];
+  /** Refs it reported missing that are not settled yet: built, or given up on. */
+  awaiting: FactRef[];
+  /** Every ref it reported missing since its last answer; handed to it as `named`. */
+  named: FactRef[];
+  /** Runs in a row that ended in "missing". */
+  rounds: number;
+  lastAttemptAt: string | null;
+  lastOkAt: string | null;
+  lastReason: string | null;
+}
+
+export type StepState = "queued" | "running" | "done" | "failed";
+
+/** A queued producer run, or an effect to deliver. */
+export interface StepRow {
+  id: string;
+  source: string;
+  producer: string;
+  input: unknown;
+  /** Set for an effect: what to deliver. */
+  effect: EffectIntent | null;
+  state: StepState;
+  /** Attempts taken so far. */
+  attempt: number;
+  /** Not before this. */
+  dueAt: string;
+  /** When it was last handed to the sink; the sweep sends again what no worker took. */
+  sentAt: string | null;
+  /** A running step whose lease passed has lost its worker. */
+  leaseUntil: string | null;
+  reason: string | null;
+}
+
+/** A fact to make current. */
+export interface FactWrite {
+  id: string;
+  kind: string;
+  kindName: string;
+  key: string;
+  source: string;
+  value: unknown;
+  at: string;
+  digest: string;
+}
+
+export type Write =
+  | { t: "event"; type: string; payload: unknown }
+  | { t: "fact"; fact: FactWrite }
+  /** The key has no current fact any more: its source's last run no longer returned it. */
+  | { t: "uncurrent"; kindName: string; key: string }
+  | { t: "source"; row: SourceRow }
+  | { t: "step"; row: StepRow }
+  /** Records that an effect was asked for; a second write of the same id is dropped. */
+  | { t: "effect"; id: string; source: string; name: string };
+
+export interface StoredEvent {
+  seq: number;
+  at: string;
+  type: string;
+  payload: unknown;
+}
+
+export interface Store {
+  /** The space's last event seq; 0 for a space with none. */
+  head(spaceId: string): Promise<number>;
+  /** Every space that has an event. */
+  spaces(): Promise<string[]>;
+  /** The current facts that answer these refs (EVERY: all of a kind). */
+  current(spaceId: string, refs: FactRef[]): Promise<CurrentFact[]>;
+  /** The current facts a source recorded. */
+  currentBySource(spaceId: string, source: string): Promise<CurrentFact[]>;
+  /** Current facts of a kind recorded before a time: candidates for refreshing. */
+  currentOlderThan(
+    kindName: string,
+    before: string,
+  ): Promise<{ spaceId: string; source: string }[]>;
+  source(spaceId: string, source: string): Promise<SourceRow | null>;
+  sources(spaceId: string): Promise<SourceRow[]>;
+  step(stepId: string): Promise<(StepRow & { spaceId: string }) | null>;
+  /** A source's steps in these states. */
+  stepsOf(
+    spaceId: string,
+    source: string,
+    states: StepState[],
+  ): Promise<StepRow[]>;
+  /** Queued steps due by `now`, and running steps whose lease passed, across spaces. */
+  overdue(now: string): Promise<(StepRow & { spaceId: string })[]>;
+  effectExists(spaceId: string, id: string): Promise<boolean>;
+  events(spaceId: string, afterSeq?: number): Promise<StoredEvent[]>;
+  /**
+   * Applies every write at once, its events numbered from expectedHead + 1, or none of them.
+   * Returns false when the head moved: another commit landed first, so the caller reloads.
+   */
+  commit(
+    spaceId: string,
+    expectedHead: number,
+    at: string,
+    writes: Write[],
+  ): Promise<boolean>;
+}
+
+/** Where queued steps go to be run: a queue, or the test kit's inline runner. */
+export interface StepSink {
+  send(
+    ref: { spaceId: string; stepId: string },
+    options?: { delaySeconds?: number },
+  ): Promise<void>;
+}
+
+export interface Clock {
+  now(): string;
+}
+
+export const systemClock: Clock = { now: () => new Date().toISOString() };

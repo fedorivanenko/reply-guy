@@ -95,3 +95,11 @@ export function factsOf(result: CheckedProduced) {
     throw new Error(`Expected facts, got ${JSON.stringify(result)}`);
   return result.facts;
 }
+
+export {
+  MemorySink,
+  sqliteMemory,
+  TestClock,
+  type TestEngineOptions,
+  testEngine,
+} from "./engine.ts";

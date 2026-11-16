@@ -1,0 +1,15 @@
+{
+  "name": "@kbs/store-kysely",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --project tsconfig.json"
+  },
+  "dependencies": {
+    "@kbs/core": "workspace:*",
+    "@kbs/engine": "workspace:*",
+    "kysely": "0.29.8"
+  }
+}
