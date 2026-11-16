@@ -67,6 +67,26 @@
           }
         }
       }
+    },
+    {
+      "includes": ["packages/kbs/cloudflare/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@reply-guy/*"],
+                    "message": "kbs is a framework: it must not know about reply-guy."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   ]
 }

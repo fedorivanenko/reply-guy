@@ -1,4 +1,10 @@
-import type { Kysely } from "kysely";
+import {
+  DummyDriver,
+  Kysely,
+  SqliteAdapter,
+  SqliteIntrospector,
+  SqliteQueryCompiler,
+} from "kysely";
 
 // kbs's tables, in SQL every dialect shares: text, integers, no JSON types (JSON is stored as text),
 // no dialect-only clauses. Every row is keyed by its space.
@@ -94,142 +100,148 @@ export interface KbsDatabase {
   kbs_effects: EffectsTable;
 }
 
+/** kbs's tables and indexes, as statements: each creates its object when it is not there. */
+export function schemaStatements(db: Kysely<KbsDatabase>) {
+  return [
+    db.schema
+      .createTable("kbs_events")
+      .ifNotExists()
+      .addColumn("space_id", "text", (c) => c.notNull())
+      .addColumn("seq", "integer", (c) => c.notNull())
+      .addColumn("job_id", "text")
+      .addColumn("at", "text", (c) => c.notNull())
+      .addColumn("type", "text", (c) => c.notNull())
+      .addColumn("payload", "text", (c) => c.notNull())
+      .addPrimaryKeyConstraint("kbs_events_pk", ["space_id", "seq"]),
+    db.schema
+      .createTable("kbs_facts")
+      .ifNotExists()
+      .addColumn("id", "text", (c) => c.primaryKey())
+      .addColumn("space_id", "text", (c) => c.notNull())
+      .addColumn("seq", "integer", (c) => c.notNull())
+      .addColumn("kind", "text", (c) => c.notNull())
+      .addColumn("kind_name", "text", (c) => c.notNull())
+      .addColumn("key", "text", (c) => c.notNull())
+      .addColumn("source", "text", (c) => c.notNull())
+      .addColumn("value", "text", (c) => c.notNull())
+      .addColumn("at", "text", (c) => c.notNull())
+      .addColumn("digest", "text", (c) => c.notNull()),
+    db.schema
+      .createTable("kbs_current")
+      .ifNotExists()
+      .addColumn("space_id", "text", (c) => c.notNull())
+      .addColumn("kind_name", "text", (c) => c.notNull())
+      .addColumn("key", "text", (c) => c.notNull())
+      .addColumn("kind", "text", (c) => c.notNull())
+      .addColumn("fact_id", "text", (c) => c.notNull())
+      .addColumn("source", "text", (c) => c.notNull())
+      .addColumn("value", "text", (c) => c.notNull())
+      .addColumn("at", "text", (c) => c.notNull())
+      .addColumn("digest", "text", (c) => c.notNull())
+      .addPrimaryKeyConstraint("kbs_current_pk", [
+        "space_id",
+        "kind_name",
+        "key",
+      ]),
+    db.schema
+      .createIndex("kbs_current_source")
+      .ifNotExists()
+      .on("kbs_current")
+      .columns(["space_id", "source"]),
+    db.schema
+      .createIndex("kbs_current_at")
+      .ifNotExists()
+      .on("kbs_current")
+      .columns(["kind_name", "at"]),
+    db.schema
+      .createTable("kbs_sources")
+      .ifNotExists()
+      .addColumn("space_id", "text", (c) => c.notNull())
+      .addColumn("source", "text", (c) => c.notNull())
+      .addColumn("producer", "text", (c) => c.notNull())
+      .addColumn("input", "text", (c) => c.notNull())
+      .addColumn("reads", "text", (c) => c.notNull())
+      .addColumn("awaiting", "text", (c) => c.notNull())
+      .addColumn("named", "text", (c) => c.notNull())
+      .addColumn("rounds", "integer", (c) => c.notNull())
+      .addColumn("last_attempt_at", "text")
+      .addColumn("last_ok_at", "text")
+      .addColumn("last_reason", "text")
+      .addPrimaryKeyConstraint("kbs_sources_pk", ["space_id", "source"]),
+    db.schema
+      .createTable("kbs_steps")
+      .ifNotExists()
+      .addColumn("id", "text", (c) => c.primaryKey())
+      .addColumn("space_id", "text", (c) => c.notNull())
+      .addColumn("job_id", "text")
+      .addColumn("source", "text", (c) => c.notNull())
+      .addColumn("producer", "text", (c) => c.notNull())
+      .addColumn("input", "text", (c) => c.notNull())
+      .addColumn("effect", "text")
+      .addColumn("state", "text", (c) => c.notNull())
+      .addColumn("attempt", "integer", (c) => c.notNull())
+      .addColumn("due_at", "text", (c) => c.notNull())
+      .addColumn("sent_at", "text")
+      .addColumn("lease_until", "text")
+      .addColumn("reason", "text"),
+    db.schema
+      .createIndex("kbs_steps_source")
+      .ifNotExists()
+      .on("kbs_steps")
+      .columns(["space_id", "source", "state"]),
+    db.schema
+      .createIndex("kbs_steps_due")
+      .ifNotExists()
+      .on("kbs_steps")
+      .columns(["state", "due_at"]),
+    db.schema
+      .createTable("kbs_effects")
+      .ifNotExists()
+      .addColumn("space_id", "text", (c) => c.notNull())
+      .addColumn("id", "text", (c) => c.notNull())
+      .addColumn("source", "text", (c) => c.notNull())
+      .addColumn("name", "text", (c) => c.notNull())
+      .addColumn("at", "text", (c) => c.notNull())
+      .addPrimaryKeyConstraint("kbs_effects_pk", ["space_id", "id"]),
+    db.schema
+      .createIndex("kbs_steps_job")
+      .ifNotExists()
+      .on("kbs_steps")
+      .columns(["space_id", "job_id", "state"]),
+    db.schema
+      .createTable("kbs_jobs")
+      .ifNotExists()
+      .addColumn("space_id", "text", (c) => c.notNull())
+      .addColumn("id", "text", (c) => c.notNull())
+      .addColumn("trigger", "text", (c) => c.notNull())
+      .addColumn("started_at", "text", (c) => c.notNull())
+      .addColumn("finished_at", "text")
+      .addColumn("outcome", "text", (c) => c.notNull())
+      .addPrimaryKeyConstraint("kbs_jobs_pk", ["space_id", "id"]),
+    db.schema
+      .createIndex("kbs_jobs_started")
+      .ifNotExists()
+      .on("kbs_jobs")
+      .columns(["space_id", "started_at"]),
+  ];
+}
+
 /** Creates kbs's tables and indexes when they are not there. */
 export async function createSchema(db: Kysely<KbsDatabase>): Promise<void> {
-  await db.schema
-    .createTable("kbs_events")
-    .ifNotExists()
-    .addColumn("space_id", "text", (c) => c.notNull())
-    .addColumn("seq", "integer", (c) => c.notNull())
-    .addColumn("job_id", "text")
-    .addColumn("at", "text", (c) => c.notNull())
-    .addColumn("type", "text", (c) => c.notNull())
-    .addColumn("payload", "text", (c) => c.notNull())
-    .addPrimaryKeyConstraint("kbs_events_pk", ["space_id", "seq"])
-    .execute();
+  for (const statement of schemaStatements(db)) await statement.execute();
+}
 
-  await db.schema
-    .createTable("kbs_facts")
-    .ifNotExists()
-    .addColumn("id", "text", (c) => c.primaryKey())
-    .addColumn("space_id", "text", (c) => c.notNull())
-    .addColumn("seq", "integer", (c) => c.notNull())
-    .addColumn("kind", "text", (c) => c.notNull())
-    .addColumn("kind_name", "text", (c) => c.notNull())
-    .addColumn("key", "text", (c) => c.notNull())
-    .addColumn("source", "text", (c) => c.notNull())
-    .addColumn("value", "text", (c) => c.notNull())
-    .addColumn("at", "text", (c) => c.notNull())
-    .addColumn("digest", "text", (c) => c.notNull())
-    .execute();
-
-  await db.schema
-    .createTable("kbs_current")
-    .ifNotExists()
-    .addColumn("space_id", "text", (c) => c.notNull())
-    .addColumn("kind_name", "text", (c) => c.notNull())
-    .addColumn("key", "text", (c) => c.notNull())
-    .addColumn("kind", "text", (c) => c.notNull())
-    .addColumn("fact_id", "text", (c) => c.notNull())
-    .addColumn("source", "text", (c) => c.notNull())
-    .addColumn("value", "text", (c) => c.notNull())
-    .addColumn("at", "text", (c) => c.notNull())
-    .addColumn("digest", "text", (c) => c.notNull())
-    .addPrimaryKeyConstraint("kbs_current_pk", ["space_id", "kind_name", "key"])
-    .execute();
-  await db.schema
-    .createIndex("kbs_current_source")
-    .ifNotExists()
-    .on("kbs_current")
-    .columns(["space_id", "source"])
-    .execute();
-  await db.schema
-    .createIndex("kbs_current_at")
-    .ifNotExists()
-    .on("kbs_current")
-    .columns(["kind_name", "at"])
-    .execute();
-
-  await db.schema
-    .createTable("kbs_sources")
-    .ifNotExists()
-    .addColumn("space_id", "text", (c) => c.notNull())
-    .addColumn("source", "text", (c) => c.notNull())
-    .addColumn("producer", "text", (c) => c.notNull())
-    .addColumn("input", "text", (c) => c.notNull())
-    .addColumn("reads", "text", (c) => c.notNull())
-    .addColumn("awaiting", "text", (c) => c.notNull())
-    .addColumn("named", "text", (c) => c.notNull())
-    .addColumn("rounds", "integer", (c) => c.notNull())
-    .addColumn("last_attempt_at", "text")
-    .addColumn("last_ok_at", "text")
-    .addColumn("last_reason", "text")
-    .addPrimaryKeyConstraint("kbs_sources_pk", ["space_id", "source"])
-    .execute();
-
-  await db.schema
-    .createTable("kbs_steps")
-    .ifNotExists()
-    .addColumn("id", "text", (c) => c.primaryKey())
-    .addColumn("space_id", "text", (c) => c.notNull())
-    .addColumn("job_id", "text")
-    .addColumn("source", "text", (c) => c.notNull())
-    .addColumn("producer", "text", (c) => c.notNull())
-    .addColumn("input", "text", (c) => c.notNull())
-    .addColumn("effect", "text")
-    .addColumn("state", "text", (c) => c.notNull())
-    .addColumn("attempt", "integer", (c) => c.notNull())
-    .addColumn("due_at", "text", (c) => c.notNull())
-    .addColumn("sent_at", "text")
-    .addColumn("lease_until", "text")
-    .addColumn("reason", "text")
-    .execute();
-  await db.schema
-    .createIndex("kbs_steps_source")
-    .ifNotExists()
-    .on("kbs_steps")
-    .columns(["space_id", "source", "state"])
-    .execute();
-  await db.schema
-    .createIndex("kbs_steps_due")
-    .ifNotExists()
-    .on("kbs_steps")
-    .columns(["state", "due_at"])
-    .execute();
-
-  await db.schema
-    .createTable("kbs_effects")
-    .ifNotExists()
-    .addColumn("space_id", "text", (c) => c.notNull())
-    .addColumn("id", "text", (c) => c.notNull())
-    .addColumn("source", "text", (c) => c.notNull())
-    .addColumn("name", "text", (c) => c.notNull())
-    .addColumn("at", "text", (c) => c.notNull())
-    .addPrimaryKeyConstraint("kbs_effects_pk", ["space_id", "id"])
-    .execute();
-
-  await db.schema
-    .createIndex("kbs_steps_job")
-    .ifNotExists()
-    .on("kbs_steps")
-    .columns(["space_id", "job_id", "state"])
-    .execute();
-
-  await db.schema
-    .createTable("kbs_jobs")
-    .ifNotExists()
-    .addColumn("space_id", "text", (c) => c.notNull())
-    .addColumn("id", "text", (c) => c.notNull())
-    .addColumn("trigger", "text", (c) => c.notNull())
-    .addColumn("started_at", "text", (c) => c.notNull())
-    .addColumn("finished_at", "text")
-    .addColumn("outcome", "text", (c) => c.notNull())
-    .addPrimaryKeyConstraint("kbs_jobs_pk", ["space_id", "id"])
-    .execute();
-  await db.schema
-    .createIndex("kbs_jobs_started")
-    .ifNotExists()
-    .on("kbs_jobs")
-    .columns(["space_id", "started_at"])
-    .execute();
+/** kbs's schema as SQLite SQL (D1 included), for a migration file. */
+export function schemaSql(): string {
+  const db = new Kysely<KbsDatabase>({
+    dialect: {
+      createAdapter: () => new SqliteAdapter(),
+      createDriver: () => new DummyDriver(),
+      createIntrospector: (k) => new SqliteIntrospector(k),
+      createQueryCompiler: () => new SqliteQueryCompiler(),
+    },
+  });
+  return `${schemaStatements(db)
+    .map((s) => `${s.compile().sql};`)
+    .join("\n")}\n`;
 }
