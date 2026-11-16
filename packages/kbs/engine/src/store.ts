@@ -1,4 +1,5 @@
 import type { EffectIntent, FactIn, FactRef } from "@kbs/core";
+import type { JobRow } from "./triggers.ts";
 
 // The store port: everything the engine keeps, as rows. Reads are async and may run anywhere. Writes
 // go through one atomic commit per decision, guarded by the space's head: a commit lands only if no
@@ -33,6 +34,8 @@ export type StepState = "queued" | "running" | "done" | "failed";
 /** A queued producer run, or an effect to deliver. */
 export interface StepRow {
   id: string;
+  /** The job that queued it. */
+  jobId: string | null;
   source: string;
   producer: string;
   input: unknown;
@@ -63,7 +66,8 @@ export interface FactWrite {
 }
 
 export type Write =
-  | { t: "event"; type: string; payload: unknown }
+  | { t: "event"; type: string; payload: unknown; jobId?: string | null }
+  | { t: "job"; row: JobRow }
   | { t: "fact"; fact: FactWrite }
   /** The key has no current fact any more: its source's last run no longer returned it. */
   | { t: "uncurrent"; kindName: string; key: string }
@@ -74,6 +78,7 @@ export type Write =
 
 export interface StoredEvent {
   seq: number;
+  jobId: string | null;
   at: string;
   type: string;
   payload: unknown;
@@ -92,7 +97,7 @@ export interface Store {
   currentOlderThan(
     kindName: string,
     before: string,
-  ): Promise<{ spaceId: string; source: string }[]>;
+  ): Promise<{ spaceId: string; source: string; kind: string; key: string }[]>;
   source(spaceId: string, source: string): Promise<SourceRow | null>;
   sources(spaceId: string): Promise<SourceRow[]>;
   step(stepId: string): Promise<(StepRow & { spaceId: string }) | null>;
@@ -105,6 +110,15 @@ export interface Store {
   /** Queued steps due by `now`, and running steps whose lease passed, across spaces. */
   overdue(now: string): Promise<(StepRow & { spaceId: string })[]>;
   effectExists(spaceId: string, id: string): Promise<boolean>;
+  job(spaceId: string, jobId: string): Promise<JobRow | null>;
+  /** A space's jobs, newest first. */
+  jobs(spaceId: string, limit: number): Promise<JobRow[]>;
+  /** A job's steps in these states. */
+  stepsOfJob(
+    spaceId: string,
+    jobId: string,
+    states: StepState[],
+  ): Promise<StepRow[]>;
   events(spaceId: string, afterSeq?: number): Promise<StoredEvent[]>;
   /**
    * Applies every write at once, its events numbered from expectedHead + 1, or none of them.

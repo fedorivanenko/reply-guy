@@ -99,6 +99,7 @@ export function factsOf(result: CheckedProduced) {
 export {
   MemorySink,
   sqliteMemory,
+  TEST_USER,
   TestClock,
   type TestEngineOptions,
   testEngine,

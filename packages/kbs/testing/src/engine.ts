@@ -1,9 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
 import type { Registry } from "@kbs/core";
 import {
+  type Actor,
   type Clock,
   type EffectHandler,
   Engine,
+  input,
   type Limits,
   type StepSink,
 } from "@kbs/engine";
@@ -47,6 +49,9 @@ export function sqliteMemory() {
   };
   return { db, atomic };
 }
+
+/** The person tests act as. */
+export const TEST_USER: Actor = { kind: "user", id: "test-user" };
 
 /** A clock that stands still until the test moves it. */
 export class TestClock implements Clock {
@@ -121,5 +126,13 @@ export async function testEngine<S>(options: TestEngineOptions<S>) {
     }
   }
 
-  return { engine, store, sink, clock, db, drain };
+  /** An input from a test user: what a person calling a producer does. */
+  const run = (
+    spaceId: string,
+    producer: string,
+    props: unknown,
+    actor: Actor = TEST_USER,
+  ) => engine.trigger(spaceId, input(producer, props, actor));
+
+  return { engine, store, sink, clock, db, drain, run };
 }

@@ -1,6 +1,7 @@
 import { EVERY, type FactRef } from "@kbs/core";
 import type {
   CurrentFact,
+  JobRow,
   SourceRow,
   StepRow,
   StepState,
@@ -11,6 +12,7 @@ import type {
 import type { CompiledQuery, Kysely, Selectable } from "kysely";
 import type {
   CurrentTable,
+  JobsTable,
   KbsDatabase,
   SourcesTable,
   StepsTable,
@@ -54,6 +56,7 @@ const toSource = (r: Selectable<SourcesTable>): SourceRow => ({
 const toStep = (r: Selectable<StepsTable>): StepRow & { spaceId: string } => ({
   spaceId: r.space_id,
   id: r.id,
+  jobId: r.job_id,
   source: r.source,
   producer: r.producer,
   input: parse(r.input),
@@ -64,6 +67,14 @@ const toStep = (r: Selectable<StepsTable>): StepRow & { spaceId: string } => ({
   sentAt: r.sent_at,
   leaseUntil: r.lease_until,
   reason: r.reason,
+});
+
+const toJob = (r: Selectable<JobsTable>): JobRow => ({
+  id: r.id,
+  trigger: parse(r.trigger),
+  startedAt: r.started_at,
+  finishedAt: r.finished_at,
+  outcome: parse(r.outcome),
 });
 
 export class KyselyStore implements Store {
@@ -135,15 +146,19 @@ export class KyselyStore implements Store {
   async currentOlderThan(
     kindName: string,
     before: string,
-  ): Promise<{ spaceId: string; source: string }[]> {
+  ): Promise<{ spaceId: string; source: string; kind: string; key: string }[]> {
     const rows = await this.db
       .selectFrom("kbs_current")
-      .select(["space_id", "source"])
-      .distinct()
+      .select(["space_id", "source", "kind_name", "key"])
       .where("kind_name", "=", kindName)
       .where("at", "<", before)
       .execute();
-    return rows.map((r) => ({ spaceId: r.space_id, source: r.source }));
+    return rows.map((r) => ({
+      spaceId: r.space_id,
+      source: r.source,
+      kind: r.kind_name,
+      key: r.key,
+    }));
   }
 
   async source(spaceId: string, source: string): Promise<SourceRow | null> {
@@ -213,6 +228,43 @@ export class KyselyStore implements Store {
     return row !== undefined;
   }
 
+  async job(spaceId: string, jobId: string): Promise<JobRow | null> {
+    const row = await this.db
+      .selectFrom("kbs_jobs")
+      .selectAll()
+      .where("space_id", "=", spaceId)
+      .where("id", "=", jobId)
+      .executeTakeFirst();
+    return row ? toJob(row) : null;
+  }
+
+  async jobs(spaceId: string, limit: number): Promise<JobRow[]> {
+    const rows = await this.db
+      .selectFrom("kbs_jobs")
+      .selectAll()
+      .where("space_id", "=", spaceId)
+      .orderBy("started_at", "desc")
+      .orderBy("id", "desc")
+      .limit(limit)
+      .execute();
+    return rows.map(toJob);
+  }
+
+  async stepsOfJob(
+    spaceId: string,
+    jobId: string,
+    states: StepState[],
+  ): Promise<StepRow[]> {
+    const rows = await this.db
+      .selectFrom("kbs_steps")
+      .selectAll()
+      .where("space_id", "=", spaceId)
+      .where("job_id", "=", jobId)
+      .where("state", "in", states)
+      .execute();
+    return rows.map(toStep);
+  }
+
   async events(spaceId: string, afterSeq = 0): Promise<StoredEvent[]> {
     const rows = await this.db
       .selectFrom("kbs_events")
@@ -223,6 +275,7 @@ export class KyselyStore implements Store {
       .execute();
     return rows.map((r) => ({
       seq: Number(r.seq),
+      jobId: r.job_id,
       at: r.at,
       type: r.type,
       payload: parse(r.payload),
@@ -247,6 +300,7 @@ export class KyselyStore implements Store {
           .values({
             space_id: spaceId,
             seq,
+            job_id: w.jobId ?? null,
             at,
             type: w.type,
             payload: json(w.payload),
@@ -343,6 +397,7 @@ export class KyselyStore implements Store {
         case "step": {
           const r = w.row;
           const row = {
+            job_id: r.jobId,
             source: r.source,
             producer: r.producer,
             input: json(r.input),
@@ -378,6 +433,25 @@ export class KyselyStore implements Store {
               .compile(),
           );
           break;
+        case "job": {
+          const r = w.row;
+          const row = {
+            trigger: json(r.trigger),
+            started_at: r.startedAt,
+            finished_at: r.finishedAt,
+            outcome: json(r.outcome),
+          };
+          queries.push(
+            this.db
+              .insertInto("kbs_jobs")
+              .values({ space_id: spaceId, id: r.id, ...row })
+              .onConflict((oc) =>
+                oc.columns(["space_id", "id"]).doUpdateSet(row),
+              )
+              .compile(),
+          );
+          break;
+        }
       }
     }
 

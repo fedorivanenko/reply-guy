@@ -10,7 +10,7 @@ import {
   newFact,
   ref,
 } from "@kbs/core";
-import type { Store } from "@kbs/engine";
+import { CLOCK, invalidate, type Store } from "@kbs/engine";
 import { z } from "zod";
 import { testEngine } from "./index.ts";
 
@@ -204,35 +204,35 @@ async function setup(mode: "inline" | "queued", plan: Services["plan"] = {}) {
 
 describe("engine", () => {
   it("builds what a standing producer reports missing, then runs it again", async () => {
-    const { engine, totalOf, s } = await setup("inline");
-    await engine.run("u", "number.set", { key: "a", n: 2 });
-    await engine.run("u", "number.set", { key: "b", n: 5 });
+    const { run, totalOf, s } = await setup("inline");
+    await run("u", "number.set", { key: "a", n: 2 });
+    await run("u", "number.set", { key: "b", n: 5 });
     assert.deepEqual(await totalOf(), { sum: 14, of: 2 });
     assert.equal(s.runs.double, 2, "double:a is not rebuilt when b arrives");
   });
 
   it("stops at an unchanged fact (early cutoff)", async () => {
-    const { engine, s } = await setup("inline");
-    await engine.run("u", "number.set", { key: "a", n: 2 });
+    const { run, s } = await setup("inline");
+    await run("u", "number.set", { key: "a", n: 2 });
     const before = { ...s.runs };
-    await engine.run("u", "number.set", { key: "a", n: 2 });
+    await run("u", "number.set", { key: "a", n: 2 });
     assert.deepEqual(s.runs, before);
   });
 
   it("rebuilds through a change, and through a removal", async () => {
-    const { engine, totalOf } = await setup("inline");
-    await engine.run("u", "number.set", { key: "a", n: 2 });
-    await engine.run("u", "number.set", { key: "b", n: 3 });
-    await engine.run("u", "number.set", { key: "a", n: 10 });
+    const { run, totalOf } = await setup("inline");
+    await run("u", "number.set", { key: "a", n: 2 });
+    await run("u", "number.set", { key: "b", n: 3 });
+    await run("u", "number.set", { key: "a", n: 10 });
     assert.deepEqual(await totalOf(), { sum: 26, of: 2 });
-    await engine.run("u", "number.set", { key: "a", n: null });
+    await run("u", "number.set", { key: "a", n: null });
     assert.deepEqual(await totalOf(), { sum: 6, of: 1 });
   });
 
   it("queues what is queued, and finishes once the steps ran", async () => {
-    const { engine, totalOf, drain, sink } = await setup("queued");
-    await engine.run("u", "number.set", { key: "a", n: 2 });
-    await engine.run("u", "number.set", { key: "b", n: 3 });
+    const { run, totalOf, drain, sink } = await setup("queued");
+    await run("u", "number.set", { key: "a", n: 2 });
+    await run("u", "number.set", { key: "b", n: 3 });
     assert.equal(await totalOf(), undefined);
     assert.equal(sink.sent.length, 2, "both doubles queued at once");
     await drain();
@@ -240,10 +240,10 @@ describe("engine", () => {
   });
 
   it("retries a step that threw, after its backoff", async () => {
-    const { engine, totalOf, drain, clock, types } = await setup("queued", {
+    const { run, totalOf, drain, clock, types } = await setup("queued", {
       a: ["throw", "ok"],
     });
-    await engine.run("u", "number.set", { key: "a", n: 4 });
+    await run("u", "number.set", { key: "a", n: 4 });
     await drain();
     assert.equal(await totalOf(), undefined);
     assert.ok((await types()).includes("StepDeferred"));
@@ -253,10 +253,10 @@ describe("engine", () => {
   });
 
   it("waits as long as a producer asks before running it again", async () => {
-    const { engine, totalOf, drain, clock } = await setup("queued", {
+    const { run, totalOf, drain, clock } = await setup("queued", {
       a: ["later", "ok"],
     });
-    await engine.run("u", "number.set", { key: "a", n: 1 });
+    await run("u", "number.set", { key: "a", n: 1 });
     await drain();
     clock.advance(20);
     await drain();
@@ -267,18 +267,23 @@ describe("engine", () => {
   });
 
   it("goes on without a fact that could not be built", async () => {
-    const { engine, totalOf, drain } = await setup("queued", { b: ["no"] });
-    await engine.run("u", "number.set", { key: "a", n: 1 });
-    await engine.run("u", "number.set", { key: "b", n: 2 });
+    const { run, totalOf, drain } = await setup("queued", {
+      b: ["no"],
+    });
+    await run("u", "number.set", { key: "a", n: 1 });
+    await run("u", "number.set", { key: "b", n: 2 });
     await drain();
     assert.deepEqual(await totalOf(), { sum: 2, of: 1 });
   });
 
   it("gives up on a step that keeps throwing", async () => {
-    const { engine, drain, clock, types, totalOf } = await setup("queued", {
-      a: ["throw", "throw", "throw", "throw"],
-    });
-    await engine.run("u", "number.set", { key: "a", n: 1 });
+    const { engine, run, drain, clock, types, totalOf } = await setup(
+      "queued",
+      {
+        a: ["throw", "throw", "throw", "throw"],
+      },
+    );
+    await run("u", "number.set", { key: "a", n: 1 });
     for (let i = 0; i < 5; i++) {
       await drain();
       clock.advance(1000);
@@ -289,26 +294,26 @@ describe("engine", () => {
   });
 
   it("runs an effect once per distinct deps", async () => {
-    const { engine, drain, s } = await setup("queued");
-    await engine.run("u", "number.set", { key: "a", n: 200 });
+    const { run, drain, s } = await setup("queued");
+    await run("u", "number.set", { key: "a", n: 200 });
     await drain();
-    await engine.run("u", "number.set", { key: "a", n: 300 });
+    await run("u", "number.set", { key: "a", n: 300 });
     await drain();
     assert.deepEqual(s.delivered, [{ n: 200 }]);
   });
 
   it("refreshes facts past their freshness on sweep", async () => {
-    const { engine, clock, s } = await setup("inline");
-    await engine.run("u", "tick.read", {});
-    assert.equal((await engine.sweep()).refreshed, 0);
+    const { engine, run, clock, s } = await setup("inline");
+    await run("u", "tick.read", {});
+    assert.equal((await engine.sweep()).triggered, 0);
     clock.advance(601);
-    assert.equal((await engine.sweep()).refreshed, 1);
+    assert.equal((await engine.sweep()).triggered, 1);
     assert.equal(s.runs.tick, 2);
   });
 
   it("decides again when another commit landed first", async () => {
-    const { engine, store, totalOf } = await setup("inline");
-    await engine.run("u", "number.set", { key: "a", n: 1 });
+    const { run, store, totalOf } = await setup("inline");
+    await run("u", "number.set", { key: "a", n: 1 });
     let raced = false;
     const commit = store.commit.bind(store);
     (store as Store).commit = async (spaceId, head, at, writes) => {
@@ -320,8 +325,104 @@ describe("engine", () => {
       }
       return commit(spaceId, head, at, writes);
     };
-    await engine.run("u", "number.set", { key: "a", n: 7 });
+    await run("u", "number.set", { key: "a", n: 7 });
     assert.ok(raced);
     assert.deepEqual(await totalOf(), { sum: 14, of: 1 });
+  });
+
+  it("an input is a job that finishes once its queued steps ran", async () => {
+    const { engine, run, drain } = await setup("queued");
+    const { jobId } = await run("u", "number.set", { key: "a", n: 2 });
+    assert.equal(
+      (await engine.job("u", jobId))?.finishedAt,
+      null,
+      "double:a is queued",
+    );
+    await drain();
+    const job = await engine.job("u", jobId);
+    assert.ok(job?.finishedAt);
+    assert.equal(job?.trigger.actor.kind, "user");
+    assert.deepEqual(
+      {
+        runs: job?.outcome.runs,
+        changed: job?.outcome.changed,
+        failed: job?.outcome.failed,
+      },
+      { runs: 4, changed: 3, failed: 0 },
+    );
+  });
+
+  it("a job stays open while a step waits to retry, and counts its failure", async () => {
+    const { engine, run, drain, clock } = await setup("queued", {
+      a: ["throw", "no"],
+    });
+    const { jobId } = await run("u", "number.set", { key: "a", n: 1 });
+    await drain();
+    assert.equal((await engine.job("u", jobId))?.finishedAt, null);
+    clock.advance(61);
+    await drain();
+    const job = await engine.job("u", jobId);
+    assert.ok(job?.finishedAt);
+    assert.deepEqual(job?.outcome.reasons, ["cannot double this one"]);
+  });
+
+  it("the clock is an event source: a stale fact starts a job of its own", async () => {
+    const { engine, run, clock } = await setup("inline");
+    await run("u", "tick.read", {});
+    clock.advance(601);
+    await engine.sweep();
+    const [latest] = await engine.jobs("u", 1);
+    assert.deepEqual(latest?.trigger, {
+      type: "invalidate",
+      refs: [{ kind: "tick", key: "t" }],
+      reason: "stale",
+      actor: CLOCK,
+    });
+    assert.ok(latest?.finishedAt);
+    assert.equal(latest?.outcome.changed, 1);
+  });
+
+  it("any source can invalidate: a webhook runs the facts' sources again", async () => {
+    const { engine, run, s } = await setup("inline");
+    await run("u", "tick.read", {});
+    await engine.trigger(
+      "u",
+      invalidate([{ kind: "tick", key: "t" }], "x:new-post", {
+        kind: "system",
+        id: "x",
+      }),
+    );
+    assert.equal(s.runs.tick, 2);
+  });
+
+  it("invalidating a fact that is not there builds it", async () => {
+    const { engine, run, totalOf } = await setup("inline");
+    await run("u", "number.set", { key: "a", n: 3 });
+    await engine.trigger(
+      "u",
+      invalidate([{ kind: "double", key: "a" }], "check", CLOCK),
+    );
+    assert.deepEqual(await totalOf(), { sum: 6, of: 1 });
+  });
+
+  it("every event a job causes carries its id", async () => {
+    const { engine, run, drain } = await setup("queued");
+    const { jobId } = await run("u", "number.set", { key: "a", n: 2 });
+    await drain();
+    const events = await engine.events("u");
+    assert.ok(
+      events.every((e) => e.jobId === jobId),
+      JSON.stringify(events.map((e) => [e.type, e.jobId])),
+    );
+    assert.deepEqual(
+      [events[0]?.type, events.at(-1)?.type],
+      ["JobStarted", "JobFinished"],
+    );
+  });
+
+  it("bad props start no job", async () => {
+    const { engine, run } = await setup("inline");
+    await assert.rejects(run("u", "number.set", { key: 1 }));
+    assert.deepEqual(await engine.jobs("u"), []);
   });
 });

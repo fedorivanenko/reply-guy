@@ -22,6 +22,7 @@ import {
   systemClock,
   type Write,
 } from "./store.ts";
+import { CLOCK, emptyOutcome, type JobRow, type Trigger } from "./triggers.ts";
 
 // The engine moves a space forward. Every change goes the same way: load what it needs, decide what
 // to write, and commit it all at once against the space's head, reloading and deciding again when
@@ -32,6 +33,10 @@ import {
 // is stored but is not a change; only changes run what depends on them (early cutoff). A producer
 // that reports facts missing gets them built, all at once, and runs again once every one of them is
 // settled: built, or given up on.
+//
+// Everything starts from a trigger, whatever sent it (a person, the clock, a webhook), and every
+// trigger starts a job: the record of what it set off. Work it causes carries its id; it finishes
+// once none of its steps is queued or running.
 
 export type EffectHandler<S> = (
   intent: EffectIntent,
@@ -127,17 +132,72 @@ export class Engine<S> {
 
   // --- what callers use -----------------------------------------------------------------------
 
-  /** An input: runs a producer with props, now when it is inline, on the queue when it is not. */
-  async run(
-    spaceId: string,
-    producerName: string,
-    props: unknown,
-  ): Promise<{ source: string }> {
-    const producer = this.producer(producerName);
-    const input = parseInput(producer, props);
-    const source = producer.source(input, this.newId());
-    await this.process(spaceId, [{ source, producer, input }]);
-    return { source };
+  /**
+   * Handles one event from outside: runs a producer with props (input), or runs again the sources
+   * of facts that may be out of date (invalidate). Starts a job and returns its id; work that is
+   * inline is done when this returns, the rest is on the queue under the same job.
+   */
+  async trigger(spaceId: string, trigger: Trigger): Promise<{ jobId: string }> {
+    let work: Work[];
+    if (trigger.type === "input") {
+      const producer = this.producer(trigger.producer);
+      const input = parseInput(producer, trigger.props); // bad props start no job
+      work = [
+        { source: producer.source(input, this.newId()), producer, input },
+      ];
+    } else {
+      work = [];
+      const facts = await this.store.current(spaceId, trigger.refs);
+      for (const source of new Set(facts.map((f) => f.source))) {
+        const row = await this.store.source(spaceId, source);
+        const w = row && this.workOf(row);
+        if (w) work.push(w);
+      }
+      // A fact not there yet is built, if anything builds it.
+      for (const ref of trigger.refs) {
+        if (
+          facts.some((f) => kindName(f.kind) === ref.kind && f.key === ref.key)
+        )
+          continue;
+        const w = this.builderOf(ref);
+        if (w && !work.some((x) => x.source === w.source)) work.push(w);
+      }
+    }
+
+    const jobId = this.newId();
+    await this.commitRetrying(
+      spaceId,
+      async (now) => {
+        const row: JobRow = {
+          id: jobId,
+          trigger,
+          startedAt: now,
+          finishedAt: null,
+          outcome: emptyOutcome(),
+        };
+        return {
+          writes: [
+            { t: "job", row },
+            { t: "event", type: "JobStarted", payload: { jobId, trigger } },
+          ],
+          result: null,
+        };
+      },
+      jobId,
+    );
+    await this.process(spaceId, work, jobId);
+    await this.finishJob(spaceId, jobId);
+    return { jobId };
+  }
+
+  /** One job: what started it, whether it finished, what it did. */
+  job(spaceId: string, jobId: string) {
+    return this.store.job(spaceId, jobId);
+  }
+
+  /** A space's jobs, newest first. */
+  jobs(spaceId: string, limit = 20) {
+    return this.store.jobs(spaceId, limit);
   }
 
   /** Runs one queued step: what a queue consumer calls with the step id it was sent. */
@@ -145,7 +205,11 @@ export class Engine<S> {
     const claimed = await this.claim(stepId);
     if (!claimed) return;
     const { spaceId, step } = claimed;
-    if (step.effect) return this.deliver(spaceId, step, step.effect);
+    if (step.effect) {
+      await this.deliver(spaceId, step, step.effect);
+      if (step.jobId) await this.finishJob(spaceId, step.jobId);
+      return;
+    }
 
     const work: Work = {
       source: step.source,
@@ -182,9 +246,9 @@ export class Engine<S> {
 
   /**
    * What a cron calls. Sends again the steps no worker took, takes back the ones whose worker died,
-   * and runs again every source whose facts are past their kind's freshness.
+   * and, as the clock's event source, invalidates every fact past its kind's freshness.
    */
-  async sweep(): Promise<{ resent: number; refreshed: number }> {
+  async sweep(): Promise<{ resent: number; triggered: number }> {
     const now = this.clock.now();
     let resent = 0;
     for (const step of await this.store.overdue(now)) {
@@ -204,42 +268,60 @@ export class Engine<S> {
         sentAt: now,
         leaseUntil: null,
       };
-      const ok = await this.commitRetrying(step.spaceId, async () => ({
-        writes: [
-          { t: "step", row: stripSpace(row) },
-          { t: "event", type: "StepResent", payload: { stepId: step.id } },
-        ],
-        result: true,
-      }));
+      const ok = await this.commitRetrying(
+        step.spaceId,
+        async () => ({
+          writes: [
+            { t: "step", row: stripSpace(row) },
+            { t: "event", type: "StepResent", payload: { stepId: step.id } },
+          ],
+          result: true,
+        }),
+        step.jobId,
+      );
       if (ok) {
         await this.sink.send({ spaceId: step.spaceId, stepId: step.id });
         resent += 1;
       }
     }
 
-    let refreshed = 0;
+    // The clock is one event source: every source with facts past their kind's freshness gets an
+    // invalidate trigger, a job of its own, unless a run of it is already on its way.
+    let triggered = 0;
     for (const kind of this.registry.kinds.values()) {
       if (kind.freshness === "never") continue;
       const before = addSeconds(now, -kind.freshness.maxAgeSeconds);
       const stale = await this.store.currentOlderThan(kind.name, before);
-      const bySpace = new Map<string, Set<string>>();
-      for (const s of stale)
-        bySpace.set(
-          s.spaceId,
-          (bySpace.get(s.spaceId) ?? new Set()).add(s.source),
-        );
-      for (const [spaceId, sources] of bySpace) {
-        const work: Work[] = [];
-        for (const source of sources) {
-          const row = await this.store.source(spaceId, source);
-          const w = row && this.workOf(row);
-          if (w) work.push(w);
-        }
-        refreshed += work.length;
-        await this.process(spaceId, work);
+      const bySource = new Map<
+        string,
+        { spaceId: string; source: string; refs: FactRef[] }
+      >();
+      for (const s of stale) {
+        const k = `${s.spaceId}\u0000${s.source}`;
+        const entry = bySource.get(k) ?? {
+          spaceId: s.spaceId,
+          source: s.source,
+          refs: [],
+        };
+        entry.refs.push({ kind: s.kind, key: s.key });
+        bySource.set(k, entry);
+      }
+      for (const { spaceId, source, refs } of bySource.values()) {
+        if (
+          (await this.store.stepsOf(spaceId, source, ["queued", "running"]))
+            .length > 0
+        )
+          continue;
+        await this.trigger(spaceId, {
+          type: "invalidate",
+          refs,
+          reason: "stale",
+          actor: CLOCK,
+        });
+        triggered += 1;
       }
     }
-    return { resent, refreshed };
+    return { resent, triggered };
   }
 
   /** The current facts of a kind (all keys, or one). */
@@ -255,7 +337,11 @@ export class Engine<S> {
   // --- a pass ---------------------------------------------------------------------------------
 
   /** Runs inline work at once and queues the rest, following every change, until nothing is left. */
-  private async process(spaceId: string, initial: Work[]): Promise<void> {
+  private async process(
+    spaceId: string,
+    initial: Work[],
+    jobId: string | null,
+  ): Promise<void> {
     const queue: Work[] = [];
     const push = (w: Work) => {
       if (!queue.some((q) => q.source === w.source)) queue.push(w);
@@ -285,10 +371,11 @@ export class Engine<S> {
                 final: true,
               },
           null,
+          jobId,
         );
         next.forEach(push);
       } else {
-        const step = await this.enqueue(spaceId, w);
+        const step = await this.enqueue(spaceId, w, jobId);
         if (step) toSend.push(step);
       }
     }
@@ -297,45 +384,56 @@ export class Engine<S> {
   }
 
   /** Queues a source's run, unless one is already waiting. */
-  private async enqueue(spaceId: string, w: Work): Promise<StepRow | null> {
-    return this.commitRetrying(spaceId, async (now) => {
-      if ((await this.store.stepsOf(spaceId, w.source, ["queued"])).length > 0)
-        return { writes: [], result: null };
-      const row: StepRow = {
-        id: this.newId(),
-        source: w.source,
-        producer: w.producer.name,
-        input: w.input,
-        effect: null,
-        state: "queued",
-        attempt: 0,
-        dueAt: now,
-        sentAt: now,
-        leaseUntil: null,
-        reason: null,
-      };
-      const src =
-        (await this.store.source(spaceId, w.source)) ?? this.freshSource(w);
-      return {
-        writes: [
-          {
-            t: "source",
-            row: { ...src, producer: w.producer.name, input: w.input },
-          },
-          { t: "step", row },
-          {
-            t: "event",
-            type: "StepQueued",
-            payload: {
-              stepId: row.id,
-              source: w.source,
-              producer: producerId(w.producer),
+  private async enqueue(
+    spaceId: string,
+    w: Work,
+    jobId: string | null,
+  ): Promise<StepRow | null> {
+    return this.commitRetrying(
+      spaceId,
+      async (now) => {
+        if (
+          (await this.store.stepsOf(spaceId, w.source, ["queued"])).length > 0
+        )
+          return { writes: [], result: null };
+        const row: StepRow = {
+          id: this.newId(),
+          jobId,
+          source: w.source,
+          producer: w.producer.name,
+          input: w.input,
+          effect: null,
+          state: "queued",
+          attempt: 0,
+          dueAt: now,
+          sentAt: now,
+          leaseUntil: null,
+          reason: null,
+        };
+        const src =
+          (await this.store.source(spaceId, w.source)) ?? this.freshSource(w);
+        return {
+          writes: [
+            {
+              t: "source",
+              row: { ...src, producer: w.producer.name, input: w.input },
             },
-          },
-        ],
-        result: row,
-      };
-    });
+            { t: "step", row },
+            {
+              t: "event",
+              type: "StepQueued",
+              payload: {
+                stepId: row.id,
+                source: w.source,
+                producer: producerId(w.producer),
+              },
+            },
+          ],
+          result: row,
+        };
+      },
+      jobId,
+    );
   }
 
   /** Runs a producer on the current facts it reads. Never throws: a throw is an outcome. */
@@ -385,8 +483,9 @@ export class Engine<S> {
     outcome: Outcome,
     step: StepRow,
   ): Promise<void> {
-    const next = await this.record(spaceId, w, outcome, step);
-    await this.process(spaceId, next);
+    const next = await this.record(spaceId, w, outcome, step, step.jobId);
+    await this.process(spaceId, next, step.jobId);
+    if (step.jobId) await this.finishJob(spaceId, step.jobId);
   }
 
   /** Commits a run's outcome; returns the work it leads to. */
@@ -395,230 +494,256 @@ export class Engine<S> {
     w: Work,
     outcome: Outcome,
     step: StepRow | null,
+    jobId: string | null,
   ): Promise<Work[]> {
     const pid = producerId(w.producer);
-    const result = await this.commitRetrying(spaceId, async (now) => {
-      const writes: Write[] = [];
-      const src: SourceRow =
-        (await this.store.source(spaceId, w.source)) ?? this.freshSource(w);
-      const declared = w.producer.reads?.(w.input) ?? [];
-      const changes: FactRef[] = [];
-      const effectSteps: StepRow[] = [];
-      let build: Work[] = [];
-      let settled = true;
-      let next: SourceRow;
-      let stepState: StepRow["state"] = "done";
-      const checked = "checked" in outcome ? outcome.checked : null;
+    const result = await this.commitRetrying(
+      spaceId,
+      async (now) => {
+        const writes: Write[] = [];
+        const src: SourceRow =
+          (await this.store.source(spaceId, w.source)) ?? this.freshSource(w);
+        const declared = w.producer.reads?.(w.input) ?? [];
+        const changes: FactRef[] = [];
+        const effectSteps: StepRow[] = [];
+        let build: Work[] = [];
+        let settled = true;
+        let next: SourceRow;
+        let stepState: StepRow["state"] = "done";
+        const checked = "checked" in outcome ? outcome.checked : null;
 
-      if (checked?.ok === true) {
-        const before = await this.store.currentBySource(spaceId, w.source);
-        const keys = checked.facts.map((f) => ({
-          kind: kindName(f.kind),
-          key: f.key,
-        }));
-        const existing = await this.store.current(spaceId, keys);
-        for (const f of checked.facts) {
-          const name = kindName(f.kind);
-          const was = existing.find(
-            (e) => kindName(e.kind) === name && e.key === f.key,
-          );
-          writes.push({
-            t: "fact",
-            fact: {
+        if (checked?.ok === true) {
+          const before = await this.store.currentBySource(spaceId, w.source);
+          const keys = checked.facts.map((f) => ({
+            kind: kindName(f.kind),
+            key: f.key,
+          }));
+          const existing = await this.store.current(spaceId, keys);
+          for (const f of checked.facts) {
+            const name = kindName(f.kind);
+            const was = existing.find(
+              (e) => kindName(e.kind) === name && e.key === f.key,
+            );
+            writes.push({
+              t: "fact",
+              fact: {
+                id: this.newId(),
+                kind: f.kind,
+                kindName: name,
+                key: f.key,
+                source: w.source,
+                value: f.value,
+                at: f.at,
+                digest: f.digest,
+              },
+            });
+            if (!was || was.digest !== f.digest)
+              changes.push({ kind: name, key: f.key });
+          }
+          for (const b of before) {
+            const name = kindName(b.kind);
+            if (!keys.some((k) => k.kind === name && k.key === b.key)) {
+              writes.push({ t: "uncurrent", kindName: name, key: b.key });
+              changes.push({ kind: name, key: b.key });
+            }
+          }
+          for (const intent of checked.effects) {
+            const id = digestOf([w.source, intent.name, intent.deps]);
+            if (await this.store.effectExists(spaceId, id)) continue;
+            const row: StepRow = {
               id: this.newId(),
-              kind: f.kind,
-              kindName: name,
-              key: f.key,
+              jobId,
               source: w.source,
-              value: f.value,
-              at: f.at,
-              digest: f.digest,
+              producer: w.producer.name,
+              input: null,
+              effect: intent,
+              state: "queued",
+              attempt: 0,
+              dueAt: now,
+              sentAt: now,
+              leaseUntil: null,
+              reason: null,
+            };
+            effectSteps.push(row);
+            writes.push(
+              { t: "effect", id, source: w.source, name: intent.name },
+              { t: "step", row },
+              {
+                t: "event",
+                type: "EffectQueued",
+                payload: {
+                  stepId: row.id,
+                  source: w.source,
+                  name: intent.name,
+                  deps: intent.deps,
+                },
+              },
+            );
+          }
+          writes.push({
+            t: "event",
+            type: "Observed",
+            payload: {
+              source: w.source,
+              producer: pid,
+              changed: changes,
+              facts: checked.facts.length,
+              cost: checked.cost,
             },
           });
-          if (!was || was.digest !== f.digest)
-            changes.push({ kind: name, key: f.key });
+          // What it discovered it reads (by reporting it missing) stays read while it exists, so a
+          // change to it runs this again and the next run is given it without asking.
+          const discovered = union(src.reads, src.named).filter(
+            (r) => r.key !== EVERY && !declared.some((d) => same(d, r)),
+          );
+          const kept = (await this.store.current(spaceId, discovered)).map(
+            (f) => ({ kind: kindName(f.kind), key: f.key }),
+          );
+          next = {
+            ...src,
+            // Facts still being built stay read too: when they land, this runs again.
+            reads: union(union(declared, kept), src.awaiting),
+            awaiting: [],
+            named: [],
+            rounds: 0,
+            lastAttemptAt: now,
+            lastOkAt: now,
+            lastReason: null,
+          };
+        } else if (
+          checked?.ok === "missing" &&
+          !(await this.stuck(spaceId, src, checked.missing))
+        ) {
+          const missing = checked.missing;
+          const present = (await this.store.current(spaceId, missing)).map(
+            (f) => ({ kind: kindName(f.kind), key: f.key }),
+          );
+          const named = union(src.named, missing);
+          const awaiting: FactRef[] = [];
+          for (const ref of missing) {
+            if (present.some((p) => same(p, ref))) continue; // it exists: reading it is enough
+            const builder = this.builderOf(ref);
+            if (!builder) continue; // nothing can build it: settled at once, given up on
+            build.push(builder);
+            awaiting.push(ref);
+          }
+          writes.push({
+            t: "event",
+            type: "StepMissing",
+            payload: { source: w.source, producer: pid, missing },
+          });
+          const reasked = missing.some(
+            (r) =>
+              src.named.some((n) => same(n, r)) &&
+              !src.awaiting.some((a) => same(a, r)),
+          );
+          next = {
+            ...src,
+            reads: union(union(declared, src.reads), named),
+            awaiting,
+            named,
+            rounds: reasked ? src.rounds + 1 : src.rounds,
+            lastAttemptAt: now,
+          };
+          settled = false;
+          // Nothing it lacks needs building: run it again at once, given what exists, told what was
+          // given up on.
+          if (awaiting.length === 0) build = [w];
+        } else {
+          const reason =
+            checked?.ok === false
+              ? checked.reason
+              : checked?.ok === "missing"
+                ? `Still missing after ${this.limits.maxRounds} rounds: ${checked.missing.map((r) => `${r.kind}:${r.key}`).join(", ")}`
+                : "failed" in outcome
+                  ? outcome.failed
+                  : "unexpected outcome";
+          const failed = checked?.ok !== false;
+          if (failed) stepState = "failed";
+          writes.push({
+            t: "event",
+            type: failed ? "RunFailed" : "Attempted",
+            payload: { source: w.source, producer: pid, reason },
+          });
+          next = {
+            ...src,
+            reads: declared,
+            awaiting: [],
+            named: [],
+            rounds: 0,
+            lastAttemptAt: now,
+            lastReason: reason,
+          };
         }
-        for (const b of before) {
-          const name = kindName(b.kind);
-          if (!keys.some((k) => k.kind === name && k.key === b.key)) {
-            writes.push({ t: "uncurrent", kindName: name, key: b.key });
-            changes.push({ kind: name, key: b.key });
+
+        writes.push({ t: "source", row: next });
+        if (step)
+          writes.push({
+            t: "step",
+            row: {
+              ...step,
+              state: stepState,
+              leaseUntil: null,
+              reason: next.lastReason,
+            },
+          });
+
+        // Waiters: sources whose awaited facts this run built, or gave up on.
+        const settles = (r: FactRef) =>
+          changes.some((c) => same(c, r)) ||
+          (settled && this.builderOf(r)?.source === w.source);
+        const work: Work[] = [...build];
+        for (const other of await this.store.sources(spaceId)) {
+          if (other.source === w.source) continue;
+          const reads = union(other.reads, other.named);
+          const rest = other.awaiting.filter((r) => !settles(r));
+          if (rest.length !== other.awaiting.length) {
+            writes.push({ t: "source", row: { ...other, awaiting: rest } });
+            if (rest.length === 0) this.pushWork(work, other);
+          } else if (reads.some((r) => changes.some((c) => matches(r, c)))) {
+            this.pushWork(work, other);
           }
         }
-        for (const intent of checked.effects) {
-          const id = digestOf([w.source, intent.name, intent.deps]);
-          if (await this.store.effectExists(spaceId, id)) continue;
-          const row: StepRow = {
-            id: this.newId(),
-            source: w.source,
-            producer: w.producer.name,
-            input: null,
-            effect: intent,
-            state: "queued",
-            attempt: 0,
-            dueAt: now,
-            sentAt: now,
-            leaseUntil: null,
-            reason: null,
-          };
-          effectSteps.push(row);
-          writes.push(
-            { t: "effect", id, source: w.source, name: intent.name },
-            { t: "step", row },
-            {
-              t: "event",
-              type: "EffectQueued",
-              payload: {
-                stepId: row.id,
-                source: w.source,
-                name: intent.name,
-                deps: intent.deps,
+        // Standing producers that never ran start when a fact they read first appears.
+        for (const p of this.registry.producers.values()) {
+          if (!p.standing) continue;
+          const input = parseInput(p, {});
+          const source = p.source(input, "");
+          if (source === w.source || work.some((x) => x.source === source))
+            continue;
+          if (
+            !(p.reads?.(input) ?? []).some((r) =>
+              changes.some((c) => matches(r, c)),
+            )
+          )
+            continue;
+          if (!(await this.store.source(spaceId, source)))
+            work.push({ source, producer: p, input });
+        }
+        // The job sums what its runs did.
+        const job = jobId ? await this.store.job(spaceId, jobId) : null;
+        if (job) {
+          const o = job.outcome;
+          const failed = stepState === "failed";
+          const reason = next.lastReason;
+          writes.push({
+            t: "job",
+            row: {
+              ...job,
+              outcome: {
+                runs: o.runs + 1,
+                changed: o.changed + changes.length,
+                failed: o.failed + (failed ? 1 : 0),
+                cost: o.cost + (checked?.ok === true ? (checked.cost ?? 0) : 0),
+                reasons: reason ? [...o.reasons, reason].slice(-5) : o.reasons,
               },
             },
-          );
+          });
         }
-        writes.push({
-          t: "event",
-          type: "Observed",
-          payload: {
-            source: w.source,
-            producer: pid,
-            changed: changes,
-            facts: checked.facts.length,
-            cost: checked.cost,
-          },
-        });
-        // What it discovered it reads (by reporting it missing) stays read while it exists, so a
-        // change to it runs this again and the next run is given it without asking.
-        const discovered = union(src.reads, src.named).filter(
-          (r) => r.key !== EVERY && !declared.some((d) => same(d, r)),
-        );
-        const kept = (await this.store.current(spaceId, discovered)).map(
-          (f) => ({ kind: kindName(f.kind), key: f.key }),
-        );
-        next = {
-          ...src,
-          // Facts still being built stay read too: when they land, this runs again.
-          reads: union(union(declared, kept), src.awaiting),
-          awaiting: [],
-          named: [],
-          rounds: 0,
-          lastAttemptAt: now,
-          lastOkAt: now,
-          lastReason: null,
-        };
-      } else if (
-        checked?.ok === "missing" &&
-        !(await this.stuck(spaceId, src, checked.missing))
-      ) {
-        const missing = checked.missing;
-        const present = (await this.store.current(spaceId, missing)).map(
-          (f) => ({ kind: kindName(f.kind), key: f.key }),
-        );
-        const named = union(src.named, missing);
-        const awaiting: FactRef[] = [];
-        for (const ref of missing) {
-          if (present.some((p) => same(p, ref))) continue; // it exists: reading it is enough
-          const builder = this.builderOf(ref);
-          if (!builder) continue; // nothing can build it: settled at once, given up on
-          build.push(builder);
-          awaiting.push(ref);
-        }
-        writes.push({
-          t: "event",
-          type: "StepMissing",
-          payload: { source: w.source, producer: pid, missing },
-        });
-        const reasked = missing.some(
-          (r) =>
-            src.named.some((n) => same(n, r)) &&
-            !src.awaiting.some((a) => same(a, r)),
-        );
-        next = {
-          ...src,
-          reads: union(union(declared, src.reads), named),
-          awaiting,
-          named,
-          rounds: reasked ? src.rounds + 1 : src.rounds,
-          lastAttemptAt: now,
-        };
-        settled = false;
-        // Nothing it lacks needs building: run it again at once, given what exists, told what was
-        // given up on.
-        if (awaiting.length === 0) build = [w];
-      } else {
-        const reason =
-          checked?.ok === false
-            ? checked.reason
-            : checked?.ok === "missing"
-              ? `Still missing after ${this.limits.maxRounds} rounds: ${checked.missing.map((r) => `${r.kind}:${r.key}`).join(", ")}`
-              : "failed" in outcome
-                ? outcome.failed
-                : "unexpected outcome";
-        const failed = checked?.ok !== false;
-        if (failed) stepState = "failed";
-        writes.push({
-          t: "event",
-          type: failed ? "RunFailed" : "Attempted",
-          payload: { source: w.source, producer: pid, reason },
-        });
-        next = {
-          ...src,
-          reads: declared,
-          awaiting: [],
-          named: [],
-          rounds: 0,
-          lastAttemptAt: now,
-          lastReason: reason,
-        };
-      }
-
-      writes.push({ t: "source", row: next });
-      if (step)
-        writes.push({
-          t: "step",
-          row: {
-            ...step,
-            state: stepState,
-            leaseUntil: null,
-            reason: next.lastReason,
-          },
-        });
-
-      // Waiters: sources whose awaited facts this run built, or gave up on.
-      const settles = (r: FactRef) =>
-        changes.some((c) => same(c, r)) ||
-        (settled && this.builderOf(r)?.source === w.source);
-      const work: Work[] = [...build];
-      for (const other of await this.store.sources(spaceId)) {
-        if (other.source === w.source) continue;
-        const reads = union(other.reads, other.named);
-        const rest = other.awaiting.filter((r) => !settles(r));
-        if (rest.length !== other.awaiting.length) {
-          writes.push({ t: "source", row: { ...other, awaiting: rest } });
-          if (rest.length === 0) this.pushWork(work, other);
-        } else if (reads.some((r) => changes.some((c) => matches(r, c)))) {
-          this.pushWork(work, other);
-        }
-      }
-      // Standing producers that never ran start when a fact they read first appears.
-      for (const p of this.registry.producers.values()) {
-        if (!p.standing) continue;
-        const input = parseInput(p, {});
-        const source = p.source(input, "");
-        if (source === w.source || work.some((x) => x.source === source))
-          continue;
-        if (
-          !(p.reads?.(input) ?? []).some((r) =>
-            changes.some((c) => matches(r, c)),
-          )
-        )
-          continue;
-        if (!(await this.store.source(spaceId, source)))
-          work.push({ source, producer: p, input });
-      }
-      return { writes, result: { work, effectSteps } };
-    });
+        return { writes, result: { work, effectSteps } };
+      },
+      jobId,
+    );
 
     for (const step of result.effectSteps)
       await this.sink.send({ spaceId, stepId: step.id });
@@ -664,35 +789,39 @@ export class Engine<S> {
     const found = await this.store.step(stepId);
     if (!found) return null;
     const { spaceId } = found;
-    return this.commitRetrying(spaceId, async (now) => {
-      const current = await this.store.step(stepId);
-      if (!current) return { writes: [], result: null };
-      const leaseLive =
-        current.state === "running" &&
-        current.leaseUntil !== null &&
-        current.leaseUntil > now;
-      if (current.state === "done" || current.state === "failed" || leaseLive)
-        return { writes: [], result: null };
-      if (current.state === "queued" && current.dueAt > now)
-        return { writes: [], result: null };
-      const step: StepRow = {
-        ...stripSpace(current),
-        state: "running",
-        attempt: current.attempt + 1,
-        leaseUntil: addSeconds(now, this.limits.leaseSeconds),
-      };
-      return {
-        writes: [
-          { t: "step", row: step },
-          {
-            t: "event",
-            type: "StepStarted",
-            payload: { stepId, source: step.source, attempt: step.attempt },
-          },
-        ],
-        result: { spaceId, step },
-      };
-    });
+    return this.commitRetrying(
+      spaceId,
+      async (now) => {
+        const current = await this.store.step(stepId);
+        if (!current) return { writes: [], result: null };
+        const leaseLive =
+          current.state === "running" &&
+          current.leaseUntil !== null &&
+          current.leaseUntil > now;
+        if (current.state === "done" || current.state === "failed" || leaseLive)
+          return { writes: [], result: null };
+        if (current.state === "queued" && current.dueAt > now)
+          return { writes: [], result: null };
+        const step: StepRow = {
+          ...stripSpace(current),
+          state: "running",
+          attempt: current.attempt + 1,
+          leaseUntil: addSeconds(now, this.limits.leaseSeconds),
+        };
+        return {
+          writes: [
+            { t: "step", row: step },
+            {
+              t: "event",
+              type: "StepStarted",
+              payload: { stepId, source: step.source, attempt: step.attempt },
+            },
+          ],
+          result: { spaceId, step },
+        };
+      },
+      found.jobId,
+    );
   }
 
   private async retryLater(
@@ -701,32 +830,36 @@ export class Engine<S> {
     reason: string,
     waitSeconds: number,
   ): Promise<void> {
-    const ok = await this.commitRetrying(spaceId, async (now) => {
-      const row: StepRow = {
-        ...step,
-        state: "queued",
-        dueAt: addSeconds(now, waitSeconds),
-        sentAt: now,
-        leaseUntil: null,
-        reason,
-      };
-      return {
-        writes: [
-          { t: "step", row },
-          {
-            t: "event",
-            type: "StepDeferred",
-            payload: {
-              stepId: step.id,
-              source: step.source,
-              reason,
-              waitSeconds,
+    const ok = await this.commitRetrying(
+      spaceId,
+      async (now) => {
+        const row: StepRow = {
+          ...step,
+          state: "queued",
+          dueAt: addSeconds(now, waitSeconds),
+          sentAt: now,
+          leaseUntil: null,
+          reason,
+        };
+        return {
+          writes: [
+            { t: "step", row },
+            {
+              t: "event",
+              type: "StepDeferred",
+              payload: {
+                stepId: step.id,
+                source: step.source,
+                reason,
+                waitSeconds,
+              },
             },
-          },
-        ],
-        result: true,
-      };
-    });
+          ],
+          result: true,
+        };
+      },
+      step.jobId,
+    );
     if (ok)
       await this.sink.send(
         { spaceId, stepId: step.id },
@@ -757,40 +890,72 @@ export class Engine<S> {
           );
       }
     }
-    await this.commitRetrying(spaceId, async () => ({
-      writes: [
-        {
-          t: "step",
-          row: {
-            ...step,
-            state: failure ? "failed" : "done",
-            leaseUntil: null,
-            reason: failure,
-          },
-        },
-        failure
-          ? {
-              t: "event",
-              type: "EffectFailed",
-              payload: {
-                stepId: step.id,
-                name: intent.name,
-                deps: intent.deps,
-                reason: failure,
-              },
-            }
-          : {
-              t: "event",
-              type: "EffectDone",
-              payload: {
-                stepId: step.id,
-                name: intent.name,
-                deps: intent.deps,
-              },
+    await this.commitRetrying(
+      spaceId,
+      async () => ({
+        writes: [
+          {
+            t: "step",
+            row: {
+              ...step,
+              state: failure ? "failed" : "done",
+              leaseUntil: null,
+              reason: failure,
             },
-      ],
-      result: true,
-    }));
+          },
+          failure
+            ? {
+                t: "event",
+                type: "EffectFailed",
+                payload: {
+                  stepId: step.id,
+                  name: intent.name,
+                  deps: intent.deps,
+                  reason: failure,
+                },
+              }
+            : {
+                t: "event",
+                type: "EffectDone",
+                payload: {
+                  stepId: step.id,
+                  name: intent.name,
+                  deps: intent.deps,
+                },
+              },
+        ],
+        result: true,
+      }),
+      step.jobId,
+    );
+  }
+
+  /** Finishes a job once none of its steps is queued or running, with what it did. */
+  private async finishJob(spaceId: string, jobId: string): Promise<void> {
+    await this.commitRetrying(
+      spaceId,
+      async (now) => {
+        const job = await this.store.job(spaceId, jobId);
+        if (!job || job.finishedAt) return { writes: [], result: null };
+        const pending = await this.store.stepsOfJob(spaceId, jobId, [
+          "queued",
+          "running",
+        ]);
+        if (pending.length > 0) return { writes: [], result: null };
+        return {
+          writes: [
+            { t: "job", row: { ...job, finishedAt: now } },
+            {
+              t: "event",
+              type: "JobFinished",
+              payload: { jobId, outcome: job.outcome },
+            },
+          ],
+          result: null,
+        };
+      },
+      jobId,
+    );
   }
 
   // --- helpers --------------------------------------------------------------------------------
@@ -799,11 +964,17 @@ export class Engine<S> {
   private async commitRetrying<T>(
     spaceId: string,
     decide: (now: string) => Promise<{ writes: Write[]; result: T }>,
+    jobId: string | null = null,
   ): Promise<T> {
     for (let i = 0; i <= this.limits.commitRetries; i++) {
       const head = await this.store.head(spaceId);
       const now = this.clock.now();
-      const { writes, result } = await decide(now);
+      const decided = await decide(now);
+      const { result } = decided;
+      // Every event a job causes carries its id.
+      const writes = decided.writes.map((w) =>
+        w.t === "event" && w.jobId === undefined ? { ...w, jobId } : w,
+      );
       if (writes.length === 0) return result;
       if (await this.store.commit(spaceId, head, now, writes)) return result;
     }
