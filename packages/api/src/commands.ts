@@ -1,4 +1,11 @@
-import { type Actor, type Engine, input, type JobRow } from "@kbs/engine";
+import { InputError } from "@kbs/core";
+import {
+  type Actor,
+  type Engine,
+  input,
+  invalidate,
+  type JobRow,
+} from "@kbs/engine";
 import {
   type Inbox,
   type Interest,
@@ -148,6 +155,43 @@ export const mark = command({
   summarize: (r) => `Marked (job ${r.jobId}).`,
 });
 
+export const pull = command({
+  name: "pull",
+  description:
+    "Read new posts now: every watched account, or one handle. Nothing reads X on its own, so call this when you want to know what is new; each new post is judged against your interest. Returns a job id: call status with it, then inbox.",
+  props: z.object({
+    handle: handle
+      .optional()
+      .describe("One watched account; all when left out"),
+  }),
+  run: async (ctx, p) => {
+    const watches = (await ctx.engine.facts(spaceOf(ctx.userId), "watch")).map(
+      (f) => f.value as Watch,
+    );
+    const wanted = p.handle?.replace(/^@/, "").toLowerCase();
+    const chosen = wanted
+      ? watches.filter((w) => w.handle.toLowerCase() === wanted)
+      : watches;
+    if (wanted && chosen.length === 0)
+      throw new InputError("pull", [`handle: you are not watching @${wanted}`]);
+    if (chosen.length === 0) return { jobId: null, accounts: [] };
+    const { jobId } = await ctx.engine.trigger(
+      spaceOf(ctx.userId),
+      invalidate(
+        chosen.map((w) => ({ kind: "timeline", key: w.accountId })),
+        "pull",
+        you(ctx.userId),
+      ),
+    );
+    return { jobId, accounts: chosen.map((w) => w.handle) };
+  },
+  summarize: (r) => {
+    const accounts = r.accounts as string[];
+    if (accounts.length === 0) return "Watching nobody yet: nothing to read.";
+    return `Reading ${accounts.map((h) => `@${h}`).join(", ")} (job ${r.jobId}). Call status with this job id, then inbox.`;
+  },
+});
+
 /** The job that last read an account's timeline, if any of the recent ones did. */
 const lastPollOf = (jobs: JobRow[], accountId: string) =>
   jobs.find(
@@ -246,5 +290,6 @@ export const COMMANDS: Command[] = [
   setInterest,
   inbox,
   mark,
+  pull,
   status,
 ];

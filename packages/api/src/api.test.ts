@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { invalidate } from "@kbs/engine";
-import { TEST_NOW, TEST_USER, testEngine } from "@kbs/testing";
+import { TEST_NOW, testEngine } from "@kbs/testing";
 import { registry, type Services, type XPost } from "@reply-guy/producers";
-import { handleJson, handleMcp, spaceOf } from "./index.ts";
+import { handleJson, handleMcp } from "./index.ts";
 
 // Both surfaces over the real engine (in-memory), with X and the model faked. The clock starts an
 // hour before TEST_NOW, when the watch begins; the faked posts come after it.
@@ -55,16 +54,11 @@ const services: Services = {
 async function setup() {
   posted.length = 0;
   const t = await testEngine({ registry, services, start: at(60) });
-  /** An hour on, alice has posted; the timeline is read again. */
+  /** An hour on, alice has posted. */
   const later = async () => {
     await t.drain();
     posted.push(...POSTS);
     t.clock.advance(60 * 60);
-    await t.engine.trigger(
-      spaceOf("u1"),
-      invalidate([{ kind: "timeline", key: "42" }], "pull", TEST_USER),
-    );
-    await t.drain();
   };
   const ctx = { engine: t.engine, userId: "u1" };
   const call = async (name: string, body?: unknown) => {
@@ -104,7 +98,7 @@ async function setup() {
 
 describe("JSON surface", () => {
   it("watch, judge, list, mark", async () => {
-    const { call, later } = await setup();
+    const { call, later, drain } = await setup();
     assert.equal(
       (await call("set_interest", { topics: ["evals"] })).status,
       200,
@@ -116,6 +110,9 @@ describe("JSON surface", () => {
     const before = await call("inbox");
     assert.deepEqual(before.body.pending, []);
     await later();
+    const pulled = await call("pull");
+    assert.deepEqual(pulled.body.accounts, ["alice"]);
+    await drain();
 
     const inbox = await call("inbox");
     assert.deepEqual(
@@ -148,6 +145,10 @@ describe("JSON surface", () => {
 
     const badHandle = await call("watch", { handle: "not a handle!" });
     assert.equal(badHandle.status, 400);
+
+    const notWatched = await call("pull", { handle: "bob" });
+    assert.equal(notWatched.status, 400);
+    assert.match(String((notWatched.body.problems as string[])[0]), /@bob/);
   });
 
   it("refuses an unknown command and a body that is not JSON", async () => {
@@ -174,15 +175,17 @@ describe("MCP surface", () => {
     const tools = await rpc("tools/list");
     assert.deepEqual(
       (tools.result?.tools as { name: string }[]).map((t) => t.name),
-      ["watch", "unwatch", "set_interest", "inbox", "mark", "status"],
+      ["watch", "unwatch", "set_interest", "inbox", "mark", "pull", "status"],
     );
   });
 
   it("calls a tool: structured content is the JSON result, text is the summary", async () => {
-    const { rpc, call, later } = await setup();
+    const { rpc, call, later, drain } = await setup();
     await call("set_interest", { topics: ["evals"] });
     await call("watch", { handle: "alice" });
     await later();
+    await rpc("tools/call", { name: "pull", arguments: { handle: "@Alice" } });
+    await drain();
     const res = await rpc("tools/call", { name: "inbox", arguments: {} });
     const result = res.result as {
       structuredContent: { pending: { postId: string }[] };

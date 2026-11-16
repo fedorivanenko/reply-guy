@@ -17,7 +17,7 @@ Architecture, diagrams and decisions: [reply-guy architecture](https://claude.ai
 - `packages/facts` — reply-guy's fact kinds.
 - `packages/producers` — reply-guy's producers, the ports they read X and the model through, and the registry.
 - `packages/auth` — Better Auth: email and password (no self sign-up), API keys, MCP OAuth with a minimal sign-in page; `whoIs(request)`.
-- `packages/api` — the commands (watch, unwatch, set_interest, inbox, mark, status), as a JSON API and as MCP tools.
+- `packages/api` — the commands (watch, unwatch, set_interest, inbox, mark, pull, status), as a JSON API and as MCP tools.
 - `packages/tool-x`, `packages/tool-model` — placeholders; design pending.
 
 ## Setup
