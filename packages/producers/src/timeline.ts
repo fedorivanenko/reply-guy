@@ -25,12 +25,13 @@ export function newerId(a: string | null, b: string | null): string | null {
  * Reads an account's new posts since the last read and records the account's timeline and each post
  * inside the window. A new run replaces its source as a whole, so it returns every post still inside
  * the window, the earlier ones taken from what it recorded last time: X is asked only for new ones.
+ * The window never starts before the watch did: a new watch reads nothing from before it.
  */
 export const timelineRead = define({
   name: "x.timeline.read",
   version: 1,
   label: "Read an account's new posts",
-  description: `Reads a watched account's posts since the last read, and records its timeline and each post of the last ${WINDOW_HOURS}h (reposts left out).`,
+  description: `Reads a watched account's posts since the last read, and records its timeline and each post of the last ${WINDOW_HOURS}h since the watch began (reposts left out).`,
   input: z.object({ accountId: z.string().min(1) }),
   produces: [kindId(timelineKind), kindId(postKind)],
   source: ({ accountId }) => `timeline|${accountId}`,
@@ -41,9 +42,12 @@ export const timelineRead = define({
     // No longer watched: nothing for the source, which removes its timeline and posts.
     if (!watch) return { ok: true, facts: [] };
 
-    // A new watch reads back the whole window, so recent posts show up at once.
+    // The last WINDOW_HOURS, but nothing from before the watch began: no backfill.
     const windowStart = new Date(
-      Date.parse(now) - WINDOW_HOURS * 3600_000,
+      Math.max(
+        Date.parse(now) - WINDOW_HOURS * 3600_000,
+        Date.parse(watch.since),
+      ),
     ).toISOString();
     const before = previous.find((f) => isOf(f, timelineKind))?.value as
       | Timeline

@@ -6,10 +6,11 @@ import type { Inbox } from "@reply-guy/facts";
 import { registry, type Services, type XPost } from "./index.ts";
 
 // reply-guy end to end on the real engine (in-memory SQLite, steps drained by hand): watch an
-// account, read it, judge its posts, list what is pending, answer, poll again.
+// account, pull, judge its posts, list what is pending, answer, pull again. The clock starts at
+// TEST_NOW, when the watch begins; a watch reads nothing from before it.
 
-const minutesAgo = (m: number) =>
-  new Date(Date.parse(TEST_NOW) - m * 60_000).toISOString();
+const minutes = (m: number) =>
+  new Date(Date.parse(TEST_NOW) + m * 60_000).toISOString();
 
 function world() {
   const timeline: XPost[] = [];
@@ -51,24 +52,44 @@ function world() {
 }
 
 describe("reply-guy on the engine", () => {
-  it("watches, judges, lists, answers, and reads only what is new", async () => {
+  async function start() {
     const w = world();
+    // Posted before the watch begins: never read.
     w.timeline.push(
-      w.post("101", "my take on evals", minutesAgo(30)),
-      w.post("102", "lunch", minutesAgo(20)),
+      w.post("90", "old evals thread", minutes(-30)),
+      w.post("91", "old lunch", minutes(-20)),
     );
-    const { engine, run, drain, clock } = await testEngine({
-      registry,
-      services: w.services,
-    });
-    const pending = async () =>
+    const t = await testEngine({ registry, services: w.services });
+    const pending = async (space = "u1") =>
       (
-        (await engine.facts("u1", "inbox", "me"))[0]?.value as Inbox | undefined
-      )?.pending.map((p) => p.postId);
+        (await t.engine.facts(space, "inbox", "me"))[0]?.value as
+          | Inbox
+          | undefined
+      )?.pending.map((p) => p.postId) ?? [];
+    const pull = async (space = "u1") => {
+      await t.engine.trigger(
+        space,
+        invalidate([{ kind: "timeline", key: "42" }], "pull", TEST_USER),
+      );
+      await t.drain();
+    };
+    return { ...t, w, pending, pull };
+  }
 
+  it("watches, judges, lists, answers, and reads only what is new", async () => {
+    const { run, drain, clock, w, pending, pull, engine } = await start();
     await run("u1", "interest.set", { topics: ["evals"] });
     await run("u1", "watch.set", { handle: "@alice" });
     await drain();
+    assert.deepEqual(await pending(), [], "nothing from before the watch");
+    assert.deepEqual(w.judged, []);
+
+    w.timeline.push(
+      w.post("101", "my take on evals", minutes(10)),
+      w.post("102", "lunch", minutes(20)),
+    );
+    clock.advance(30 * 60);
+    await pull();
     assert.deepEqual(await pending(), ["101"]);
     assert.deepEqual(w.judged.sort(), ["101", "102"]);
 
@@ -78,14 +99,10 @@ describe("reply-guy on the engine", () => {
     });
     assert.deepEqual(await pending(), []);
 
-    // Later you pull: the timeline is read again; only the new post is judged.
-    w.timeline.push(w.post("103", "evals are hard", TEST_NOW));
-    clock.advance(11 * 60);
-    await engine.trigger(
-      "u1",
-      invalidate([{ kind: "timeline", key: "42" }], "pull", TEST_USER),
-    );
-    await drain();
+    // You pull again: only the new post is judged.
+    w.timeline.push(w.post("103", "evals are hard", minutes(40)));
+    clock.advance(15 * 60);
+    await pull();
     assert.deepEqual(await pending(), ["103"]);
     assert.deepEqual(w.judged.sort(), ["101", "102", "103"]);
 
@@ -97,23 +114,16 @@ describe("reply-guy on the engine", () => {
   });
 
   it("re-judges open posts when your interest changes", async () => {
-    const w = world();
-    w.timeline.push(
-      w.post("101", "evals", minutesAgo(30)),
-      w.post("102", "lunch", minutesAgo(20)),
-    );
-    const { engine, run, drain } = await testEngine({
-      registry,
-      services: w.services,
-    });
-    const pending = async () =>
-      (
-        (await engine.facts("u1", "inbox", "me"))[0]?.value as Inbox | undefined
-      )?.pending.map((p) => p.postId);
-
+    const { run, drain, clock, w, pending, pull } = await start();
     await run("u1", "interest.set", { topics: ["evals"] });
     await run("u1", "watch.set", { handle: "alice" });
     await drain();
+    w.timeline.push(
+      w.post("101", "evals", minutes(10)),
+      w.post("102", "lunch", minutes(20)),
+    );
+    clock.advance(30 * 60);
+    await pull();
     assert.deepEqual(await pending(), ["101"]);
 
     await run("u1", "interest.set", { topics: ["lunch"] });
@@ -122,15 +132,13 @@ describe("reply-guy on the engine", () => {
   });
 
   it("keeps users apart", async () => {
-    const w = world();
-    w.timeline.push(w.post("101", "evals", minutesAgo(30)));
-    const { engine, run, drain } = await testEngine({
-      registry,
-      services: w.services,
-    });
+    const { run, drain, clock, w, pull, engine } = await start();
     await run("u1", "interest.set", { topics: ["evals"] });
     await run("u1", "watch.set", { handle: "alice" });
     await drain();
+    w.timeline.push(w.post("101", "evals", minutes(10)));
+    clock.advance(30 * 60);
+    await pull();
     assert.equal((await engine.facts("u2", "inbox")).length, 0);
     assert.equal((await engine.facts("u1", "inbox")).length, 1);
   });

@@ -1,13 +1,36 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { TEST_NOW, testEngine } from "@kbs/testing";
-import { registry, type Services } from "@reply-guy/producers";
-import { handleJson, handleMcp } from "./index.ts";
+import { invalidate } from "@kbs/engine";
+import { TEST_NOW, TEST_USER, testEngine } from "@kbs/testing";
+import { registry, type Services, type XPost } from "@reply-guy/producers";
+import { handleJson, handleMcp, spaceOf } from "./index.ts";
 
-// Both surfaces over the real engine (in-memory), with X and the model faked.
+// Both surfaces over the real engine (in-memory), with X and the model faked. The clock starts an
+// hour before TEST_NOW, when the watch begins; the faked posts come after it.
 
 const at = (minutes: number) =>
   new Date(Date.parse(TEST_NOW) - minutes * 60_000).toISOString();
+
+/** What alice has posted so far; tests post after the watch begins. */
+const posted: XPost[] = [];
+const POSTS: XPost[] = [
+  {
+    id: "101",
+    text: "my take on evals",
+    type: "original",
+    quotedText: null,
+    inReplyToId: null,
+    createdAt: at(30),
+  },
+  {
+    id: "102",
+    text: "lunch",
+    type: "original",
+    quotedText: null,
+    inReplyToId: null,
+    createdAt: at(20),
+  },
+];
 
 const services: Services = {
   x: {
@@ -15,27 +38,7 @@ const services: Services = {
       handle === "nobody"
         ? { ok: true, value: null }
         : { ok: true, value: { accountId: "42", handle: "alice" } },
-    recentPosts: async () => ({
-      ok: true,
-      value: [
-        {
-          id: "101",
-          text: "my take on evals",
-          type: "original",
-          quotedText: null,
-          inReplyToId: null,
-          createdAt: at(30),
-        },
-        {
-          id: "102",
-          text: "lunch",
-          type: "original",
-          quotedText: null,
-          inReplyToId: null,
-          createdAt: at(20),
-        },
-      ],
-    }),
+    recentPosts: async () => ({ ok: true, value: posted }),
   },
   triage: {
     judge: async ({ post, interest }) => {
@@ -50,7 +53,19 @@ const services: Services = {
 };
 
 async function setup() {
-  const t = await testEngine({ registry, services });
+  posted.length = 0;
+  const t = await testEngine({ registry, services, start: at(60) });
+  /** An hour on, alice has posted; the timeline is read again. */
+  const later = async () => {
+    await t.drain();
+    posted.push(...POSTS);
+    t.clock.advance(60 * 60);
+    await t.engine.trigger(
+      spaceOf("u1"),
+      invalidate([{ kind: "timeline", key: "42" }], "pull", TEST_USER),
+    );
+    await t.drain();
+  };
   const ctx = { engine: t.engine, userId: "u1" };
   const call = async (name: string, body?: unknown) => {
     const res = await handleJson(
@@ -84,12 +99,12 @@ async function setup() {
       error?: unknown;
     };
   };
-  return { ...t, call, rpc };
+  return { ...t, call, rpc, later };
 }
 
 describe("JSON surface", () => {
   it("watch, judge, list, mark", async () => {
-    const { call, drain } = await setup();
+    const { call, later } = await setup();
     assert.equal(
       (await call("set_interest", { topics: ["evals"] })).status,
       200,
@@ -100,7 +115,7 @@ describe("JSON surface", () => {
 
     const before = await call("inbox");
     assert.deepEqual(before.body.pending, []);
-    await drain();
+    await later();
 
     const inbox = await call("inbox");
     assert.deepEqual(
@@ -164,10 +179,10 @@ describe("MCP surface", () => {
   });
 
   it("calls a tool: structured content is the JSON result, text is the summary", async () => {
-    const { rpc, call, drain } = await setup();
+    const { rpc, call, later } = await setup();
     await call("set_interest", { topics: ["evals"] });
     await call("watch", { handle: "alice" });
-    await drain();
+    await later();
     const res = await rpc("tools/call", { name: "inbox", arguments: {} });
     const result = res.result as {
       structuredContent: { pending: { postId: string }[] };

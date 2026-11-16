@@ -91,7 +91,8 @@ export const timelineKind = defineKind({
     /** The posts inside the window, newest first. */
     posts: z.array(z.object({ id: z.string().min(1), createdAt: isoDate })),
   }),
-  freshness: { maxAgeSeconds: 10 * 60 },
+  // Read again only when you pull: nothing in reply-guy runs on a timer.
+  freshness: "never",
   // Only which posts are there matters: an unchanged list stops everything built on it.
   digest: (v) => digestOf(v.posts.map((p) => p.id)),
 });

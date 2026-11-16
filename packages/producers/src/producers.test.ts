@@ -264,15 +264,21 @@ describe("x.timeline.read", () => {
     );
   });
 
-  it("a new watch reads back the whole window", async () => {
-    const { services, calls } = fakeServices();
-    await runProducer(timelineRead, {
+  it("a new watch reads nothing from before it began", async () => {
+    const { services, calls } = fakeServices({
+      posts: { ok: true, value: [xPost("102", 0.5), xPost("101", 2)] },
+    });
+    const result = await runProducer(timelineRead, {
       input: { accountId: "42" },
       kinds: KINDS,
       services,
       facts: [factIn(watchKind, "42", watch({ since: hoursAgo(1) }))],
     });
-    assert.equal(calls.recentPosts[0]?.startTime, hoursAgo(48));
+    assert.equal(calls.recentPosts[0]?.startTime, hoursAgo(1));
+    assert.deepEqual(
+      valuesOf(result, postKind).map((p) => (p as Post).id),
+      ["102"],
+    );
   });
 
   it("next read: asks only after the cursor, keeps earlier posts, drops what left the window", async () => {

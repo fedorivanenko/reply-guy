@@ -58,7 +58,7 @@ const handle = z.string().min(1).describe("An X handle, with or without @");
 export const watch = command({
   name: "watch",
   description:
-    "Start watching an X account. Its posts from the last 48 hours are read at once, then every few minutes, and each is judged against your interest. Returns a job id: call status with it to see when the first read is done.",
+    "Start watching an X account. Only posts from now on count: nothing from before the watch is read. Call pull to read new posts; each is judged against your interest. Returns a job id: call status with it to see when the account is found.",
   props: z.object({
     handle,
     note: z

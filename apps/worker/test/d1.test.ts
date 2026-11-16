@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { D1Database } from "@cloudflare/workers-types";
 import { d1Store } from "@kbs/cloudflare";
-import { Engine, input } from "@kbs/engine";
+import { Engine, input, invalidate } from "@kbs/engine";
 import { createSchema } from "@kbs/store-kysely";
 import { MemorySink, TEST_NOW, TEST_USER, TestClock } from "@kbs/testing";
 import type { Inbox } from "@reply-guy/facts";
@@ -70,7 +70,8 @@ const services: Services = {
 describe("kbs on D1", () => {
   it("runs reply-guy end to end", async () => {
     const { store } = d1Store(env.DB);
-    const clock = new TestClock();
+    // The watch begins an hour before the posts are read; both posts come after it.
+    const clock = new TestClock(at(60));
     const sink = new MemorySink(clock);
     let n = 0;
     const engine = new Engine({
@@ -86,14 +87,23 @@ describe("kbs on D1", () => {
       "u1",
       input("interest.set", { topics: ["evals"] }, TEST_USER),
     );
-    const { jobId } = await engine.trigger(
+    await engine.trigger(
       "u1",
       input("watch.set", { handle: "alice" }, TEST_USER),
     );
-    while (sink.sent.length > 0) {
-      const next = sink.sent.shift() as { stepId: string };
-      await engine.runStep(next.stepId);
-    }
+    const drain = async () => {
+      while (sink.sent.length > 0) {
+        const next = sink.sent.shift() as { stepId: string };
+        await engine.runStep(next.stepId);
+      }
+    };
+    await drain();
+    clock.advance(60 * 60);
+    const { jobId } = await engine.trigger(
+      "u1",
+      invalidate([{ kind: "timeline", key: "42" }], "pull", TEST_USER),
+    );
+    await drain();
 
     const [inbox] = await engine.facts("u1", "inbox", "me");
     assert.deepEqual(
