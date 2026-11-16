@@ -10,7 +10,8 @@
   },
   "dependencies": {
     "@reply-guy/core": "workspace:*",
-    "@reply-guy/twitter-api": "workspace:*"
+    "@reply-guy/tool-model": "workspace:*",
+    "@reply-guy/tool-x": "workspace:*"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261113.1",

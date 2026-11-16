@@ -178,9 +178,12 @@ importers:
       '@reply-guy/core':
         specifier: workspace:*
         version: link:../../packages/core
-      '@reply-guy/twitter-api':
+      '@reply-guy/tool-model':
         specifier: workspace:*
-        version: link:../../packages/twitter-api
+        version: link:../../packages/tool-model
+      '@reply-guy/tool-x':
+        specifier: workspace:*
+        version: link:../../packages/tool-x
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^5.20261113.1
@@ -191,7 +194,13 @@ importers:
 
   packages/core: {}
 
-  packages/twitter-api:
+  packages/tool-model:
+    dependencies:
+      '@reply-guy/core':
+        specifier: workspace:*
+        version: link:../core
+
+  packages/tool-x:
     dependencies:
       '@reply-guy/core':
         specifier: workspace:*

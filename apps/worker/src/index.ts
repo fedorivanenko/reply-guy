@@ -1,8 +1,10 @@
 import { type Mention, ReplyGuy } from "@reply-guy/core";
-import { TwitterApiConnector } from "@reply-guy/twitter-api";
+import { ModelTool } from "@reply-guy/tool-model";
+import { XTool } from "@reply-guy/tool-x";
 
 interface Env {
-  TWITTER_BEARER_TOKEN?: string;
+  MODEL_NAME?: string;
+  X_BEARER_TOKEN?: string;
 }
 
 export default {
@@ -15,12 +17,12 @@ export default {
 
     if (request.method === "POST" && url.pathname === "/reply") {
       const mention = await request.json<Mention>();
+      const model = new ModelTool({ model: env.MODEL_NAME ?? "dummy-model" });
+      const x = new XTool({ bearerToken: env.X_BEARER_TOKEN ?? "" });
       const replyGuy = new ReplyGuy();
-      const twitter = new TwitterApiConnector({
-        bearerToken: env.TWITTER_BEARER_TOKEN ?? "",
-      });
-      const reply = replyGuy.createReply(mention);
-      const published = await twitter.publish(reply);
+      const text = await model.generateReply(mention);
+      const reply = replyGuy.createReply(mention, text);
+      const published = await x.publish(reply);
 
       return Response.json({ published, reply });
     }

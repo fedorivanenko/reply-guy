@@ -14,10 +14,10 @@ export interface ReplyPublisher {
 }
 
 export class ReplyGuy {
-  createReply(mention: Mention): Reply {
+  createReply(mention: Mention, text: string): Reply {
     return {
       inReplyToId: mention.id,
-      text: `Thanks for the mention, @${mention.authorUsername}!`,
+      text,
     };
   }
 }
