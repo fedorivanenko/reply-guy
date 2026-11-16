@@ -1,0 +1,250 @@
+import { type Actor, type Engine, input, type JobRow } from "@kbs/engine";
+import {
+  type Inbox,
+  type Interest,
+  ME,
+  type Timeline,
+  type Watch,
+} from "@reply-guy/facts";
+import type { Services } from "@reply-guy/producers";
+import { z } from "zod";
+
+// What you can do with reply-guy: the single source both surfaces (JSON and MCP) project. A command
+// writes by triggering the engine (and returns the job's id) or only reads (and starts no job). It
+// sees a user id and the engine, never how the caller signed in.
+
+export interface CommandContext {
+  engine: Engine<Services>;
+  userId: string;
+}
+
+export interface Command<P extends z.ZodObject = z.ZodObject> {
+  name: string;
+  /** Read by people in docs and by models in MCP: say what it does and when to call it. */
+  description: string;
+  props: P;
+  run(
+    ctx: CommandContext,
+    props: z.output<P>,
+  ): Promise<Record<string, unknown>>;
+  /** A few lines for a model to read; the full result goes along as structured content. */
+  summarize(result: Record<string, unknown>): string;
+}
+
+const command = <P extends z.ZodObject>(c: Command<P>): Command =>
+  c as unknown as Command;
+
+/** Each user is one space. */
+export const spaceOf = (userId: string) => `user:${userId}`;
+const you = (userId: string): Actor => ({ kind: "user", id: userId });
+
+const write = async (ctx: CommandContext, producer: string, props: unknown) =>
+  ctx.engine.trigger(
+    spaceOf(ctx.userId),
+    input(producer, props, you(ctx.userId)),
+  );
+
+const currentValue = async <V>(
+  ctx: CommandContext,
+  kind: string,
+  key: string,
+) =>
+  (await ctx.engine.facts(spaceOf(ctx.userId), kind, key))[0]?.value as
+    | V
+    | undefined;
+
+const handle = z.string().min(1).describe("An X handle, with or without @");
+
+export const watch = command({
+  name: "watch",
+  description:
+    "Start watching an X account. Its posts from the last 48 hours are read at once, then every few minutes, and each is judged against your interest. Returns a job id: call status with it to see when the first read is done.",
+  props: z.object({
+    handle,
+    note: z
+      .string()
+      .max(500)
+      .optional()
+      .describe("Why you watch them; kept with the watch"),
+  }),
+  run: async (ctx, p) => ({ jobId: (await write(ctx, "watch.set", p)).jobId }),
+  summarize: (r) =>
+    `Watching started (job ${r.jobId}). Call status with this job id to see when the first read is done.`,
+});
+
+export const unwatch = command({
+  name: "unwatch",
+  description: "Stop watching an X account. Its posts leave the inbox.",
+  props: z.object({ handle }),
+  run: async (ctx, p) => ({
+    jobId: (
+      await write(ctx, "watch.set", { handle: p.handle, watching: false })
+    ).jobId,
+  }),
+  summarize: (r) => `Stopped watching (job ${r.jobId}).`,
+});
+
+export const setInterest = command({
+  name: "set_interest",
+  description:
+    "Say what makes a post worth replying to: topics you reply about, topics to skip, and how sure the judgement must be (0 to 1, default 0.6). Open posts are judged again.",
+  props: z.object({
+    topics: z.array(z.string().min(1)).min(1),
+    skip: z.array(z.string().min(1)).optional(),
+    threshold: z.number().min(0).max(1).optional(),
+  }),
+  run: async (ctx, p) => {
+    const { jobId } = await write(ctx, "interest.set", p);
+    return {
+      jobId,
+      interest: await currentValue<Interest>(ctx, "interest", ME),
+    };
+  },
+  summarize: (r) => {
+    const i = r.interest as Interest | undefined;
+    return i
+      ? `Interest set: ${i.topics.join(", ")}${i.skip.length ? `; skipping ${i.skip.join(", ")}` : ""}; threshold ${i.threshold}.`
+      : "Interest could not be set.";
+  },
+});
+
+export const inbox = command({
+  name: "inbox",
+  description:
+    "List the posts worth replying to, best first: who wrote them, the text, a link, the score and why. Also says how many new posts are still being judged.",
+  props: z.object({}),
+  run: async (ctx) => {
+    const value = await currentValue<Inbox>(ctx, "inbox", ME);
+    const pending = await ctx.engine.pending(spaceOf(ctx.userId));
+    return {
+      pending: value?.pending ?? [],
+      judging: pending.filter((p) => p.producer === "post.triage").length,
+    };
+  },
+  summarize: (r) => {
+    const posts = r.pending as Inbox["pending"];
+    const judging = r.judging as number;
+    const tail = judging ? ` ${judging} more still being judged.` : "";
+    if (posts.length === 0) return `Nothing pending.${tail}`;
+    const lines = posts.map(
+      (p) =>
+        `- @${p.handle} (${p.score.toFixed(2)}): ${p.text.slice(0, 140)}\n  ${p.why} · ${p.url} · id ${p.postId}`,
+    );
+    return `${posts.length} post${posts.length === 1 ? "" : "s"} worth replying to:\n${lines.join("\n")}${tail}`;
+  },
+});
+
+export const mark = command({
+  name: "mark",
+  description:
+    "Mark a pending post as replied or skipped; it leaves the inbox.",
+  props: z.object({
+    postId: z.string().min(1),
+    action: z.enum(["replied", "skipped"]),
+  }),
+  run: async (ctx, p) => ({
+    jobId: (await write(ctx, "outcome.record", p)).jobId,
+  }),
+  summarize: (r) => `Marked (job ${r.jobId}).`,
+});
+
+/** The job that last read an account's timeline, if any of the recent ones did. */
+const lastPollOf = (jobs: JobRow[], accountId: string) =>
+  jobs.find(
+    (j) =>
+      j.trigger.type === "invalidate" &&
+      j.trigger.refs.some((r) => r.kind === "timeline" && r.key === accountId),
+  );
+
+export const status = command({
+  name: "status",
+  description:
+    "Show what is watched and whether it is working: each account's last read and last poll, your interest, and recent jobs. With a job id, show that job: whether it finished and what it did.",
+  props: z.object({ jobId: z.string().optional() }),
+  run: async (ctx, p) => {
+    const space = spaceOf(ctx.userId);
+    if (p.jobId) return { job: await ctx.engine.job(space, p.jobId) };
+    const [watches, timelines, jobs] = await Promise.all([
+      ctx.engine.facts(space, "watch"),
+      ctx.engine.facts(space, "timeline"),
+      ctx.engine.jobs(space, 50),
+    ]);
+    const watching = watches.map((w) => {
+      const v = w.value as Watch;
+      const poll = lastPollOf(jobs, v.accountId);
+      return {
+        handle: v.handle,
+        since: v.since,
+        lastRead: timelines.find((t) => t.key === v.accountId)?.at ?? null,
+        lastPoll: poll
+          ? {
+              finishedAt: poll.finishedAt,
+              failed: poll.outcome.failed,
+              reasons: poll.outcome.reasons,
+            }
+          : null,
+        posts:
+          (
+            timelines.find((t) => t.key === v.accountId)?.value as
+              | Timeline
+              | undefined
+          )?.posts.length ?? 0,
+      };
+    });
+    return {
+      watching,
+      interest: (await currentValue<Interest>(ctx, "interest", ME)) ?? null,
+      recentJobs: jobs.slice(0, 10).map((j) => ({
+        id: j.id,
+        trigger:
+          j.trigger.type === "input"
+            ? j.trigger.producer
+            : `invalidate (${j.trigger.reason})`,
+        startedAt: j.startedAt,
+        finishedAt: j.finishedAt,
+        outcome: j.outcome,
+      })),
+    };
+  },
+  summarize: (r) => {
+    if ("job" in r) {
+      const j = r.job as JobRow | null;
+      if (!j) return "No such job.";
+      const state = j.finishedAt ? `finished ${j.finishedAt}` : "still running";
+      const reasons = j.outcome.reasons.length
+        ? ` Problems: ${j.outcome.reasons.join("; ")}`
+        : "";
+      return `Job ${j.id}: ${state}; ${j.outcome.runs} runs, ${j.outcome.changed} changes, ${j.outcome.failed} failed.${reasons}`;
+    }
+    const watching = r.watching as {
+      handle: string;
+      lastRead: string | null;
+      lastPoll: { failed: number; reasons: string[] } | null;
+    }[];
+    const interest = r.interest as Interest | null;
+    const lines = watching.map((w) => {
+      const problem = w.lastPoll?.failed
+        ? ` — last poll failed: ${w.lastPoll.reasons.at(-1) ?? "unknown"}`
+        : "";
+      return `- @${w.handle}: last read ${w.lastRead ?? "never"}${problem}`;
+    });
+    return [
+      watching.length
+        ? `Watching ${watching.length}:\n${lines.join("\n")}`
+        : "Watching nobody yet.",
+      interest
+        ? `Interest: ${interest.topics.join(", ")} (threshold ${interest.threshold}).`
+        : "No interest set yet.",
+    ].join("\n");
+  },
+});
+
+/** Every command, in the order surfaces list them. */
+export const COMMANDS: Command[] = [
+  watch,
+  unwatch,
+  setInterest,
+  inbox,
+  mark,
+  status,
+];

@@ -1,0 +1,22 @@
+{
+  "name": "@reply-guy/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "test": "node --test \"src/**/*.test.ts\"",
+    "typecheck": "tsc --project tsconfig.json && tsc --project tsconfig.test.json"
+  },
+  "dependencies": {
+    "@kbs/engine": "workspace:*",
+    "@kbs/core": "workspace:*",
+    "@reply-guy/facts": "workspace:*",
+    "@reply-guy/producers": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@kbs/testing": "workspace:*"
+  }
+}

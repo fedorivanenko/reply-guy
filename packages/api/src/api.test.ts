@@ -1,0 +1,192 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { TEST_NOW, testEngine } from "@kbs/testing";
+import { registry, type Services } from "@reply-guy/producers";
+import { handleJson, handleMcp } from "./index.ts";
+
+// Both surfaces over the real engine (in-memory), with X and the model faked.
+
+const at = (minutes: number) =>
+  new Date(Date.parse(TEST_NOW) - minutes * 60_000).toISOString();
+
+const services: Services = {
+  x: {
+    findAccount: async (handle) =>
+      handle === "nobody"
+        ? { ok: true, value: null }
+        : { ok: true, value: { accountId: "42", handle: "alice" } },
+    recentPosts: async () => ({
+      ok: true,
+      value: [
+        {
+          id: "101",
+          text: "my take on evals",
+          type: "original",
+          quotedText: null,
+          inReplyToId: null,
+          createdAt: at(30),
+        },
+        {
+          id: "102",
+          text: "lunch",
+          type: "original",
+          quotedText: null,
+          inReplyToId: null,
+          createdAt: at(20),
+        },
+      ],
+    }),
+  },
+  triage: {
+    judge: async ({ post, interest }) => {
+      const hit = interest.topics.some((t) => post.text.includes(t));
+      return {
+        score: hit ? 0.9 : 0.1,
+        why: hit ? "on topic" : "off topic",
+        cost: null,
+      };
+    },
+  },
+};
+
+async function setup() {
+  const t = await testEngine({ registry, services });
+  const ctx = { engine: t.engine, userId: "u1" };
+  const call = async (name: string, body?: unknown) => {
+    const res = await handleJson(
+      new Request(`https://test/api/${name}`, {
+        method: "POST",
+        body: body === undefined ? "" : JSON.stringify(body),
+      }),
+      name,
+      ctx,
+    );
+    return {
+      status: res.status,
+      body: (await res.json()) as Record<string, unknown>,
+    };
+  };
+  let id = 0;
+  const rpc = async (method: string, params: unknown = {}) => {
+    const res = await handleMcp(
+      new Request("https://test/mcp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }),
+      }),
+      ctx,
+    );
+    return (await res.json()) as {
+      result?: Record<string, unknown>;
+      error?: unknown;
+    };
+  };
+  return { ...t, call, rpc };
+}
+
+describe("JSON surface", () => {
+  it("watch, judge, list, mark", async () => {
+    const { call, drain } = await setup();
+    assert.equal(
+      (await call("set_interest", { topics: ["evals"] })).status,
+      200,
+    );
+    const watched = await call("watch", { handle: "@alice" });
+    assert.equal(watched.status, 200);
+    assert.equal(typeof watched.body.jobId, "string");
+
+    const before = await call("inbox");
+    assert.deepEqual(before.body.pending, []);
+    await drain();
+
+    const inbox = await call("inbox");
+    assert.deepEqual(
+      (inbox.body.pending as { postId: string }[]).map((p) => p.postId),
+      ["101"],
+    );
+    assert.equal(inbox.body.judging, 0);
+
+    const job = await call("status", { jobId: watched.body.jobId });
+    assert.ok((job.body.job as { finishedAt: string | null }).finishedAt);
+
+    assert.equal(
+      (await call("mark", { postId: "101", action: "replied" })).status,
+      200,
+    );
+    assert.deepEqual((await call("inbox")).body.pending, []);
+
+    const status = await call("status");
+    assert.equal(
+      (status.body.watching as { handle: string }[])[0]?.handle,
+      "alice",
+    );
+  });
+
+  it("says what is wrong with props, from the command or from the producer behind it", async () => {
+    const { call } = await setup();
+    const missing = await call("mark", { postId: "101" });
+    assert.equal(missing.status, 400);
+    assert.match(String((missing.body.problems as string[])[0]), /action/);
+
+    const badHandle = await call("watch", { handle: "not a handle!" });
+    assert.equal(badHandle.status, 400);
+  });
+
+  it("refuses an unknown command and a body that is not JSON", async () => {
+    const { call } = await setup();
+    assert.equal((await call("nope")).status, 404);
+    const res = await handleJson(
+      new Request("https://test/api/inbox", { method: "POST", body: "{" }),
+      "inbox",
+      { engine: (await setup()).engine, userId: "u1" },
+    );
+    assert.equal(res.status, 400);
+  });
+});
+
+describe("MCP surface", () => {
+  it("lists the same commands as tools", async () => {
+    const { rpc } = await setup();
+    const init = await rpc("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "test", version: "0" },
+    });
+    assert.ok(init.result, JSON.stringify(init));
+    const tools = await rpc("tools/list");
+    assert.deepEqual(
+      (tools.result?.tools as { name: string }[]).map((t) => t.name),
+      ["watch", "unwatch", "set_interest", "inbox", "mark", "status"],
+    );
+  });
+
+  it("calls a tool: structured content is the JSON result, text is the summary", async () => {
+    const { rpc, call, drain } = await setup();
+    await call("set_interest", { topics: ["evals"] });
+    await call("watch", { handle: "alice" });
+    await drain();
+    const res = await rpc("tools/call", { name: "inbox", arguments: {} });
+    const result = res.result as {
+      structuredContent: { pending: { postId: string }[] };
+      content: { text: string }[];
+    };
+    assert.equal(result.structuredContent.pending[0]?.postId, "101");
+    assert.match(result.content[0]?.text ?? "", /@alice \(0\.90\)/);
+  });
+
+  it("reports bad props as a tool error", async () => {
+    const { rpc } = await setup();
+    const res = await rpc("tools/call", {
+      name: "mark",
+      arguments: { postId: "1" },
+    });
+    assert.equal(
+      (res.result as { isError?: boolean } | undefined)?.isError ??
+        Boolean(res.error),
+      true,
+    );
+  });
+});
