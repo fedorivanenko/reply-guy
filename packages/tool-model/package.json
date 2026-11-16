@@ -5,6 +5,11 @@
   "type": "module",
   "exports": "./src/index.ts",
   "scripts": {
-    "typecheck": "tsc --project tsconfig.json"
+    "test": "node --test \"src/**/*.test.ts\"",
+    "typecheck": "tsc --project tsconfig.json && tsc --project tsconfig.test.json"
+  },
+  "dependencies": {
+    "@reply-guy/facts": "workspace:*",
+    "@reply-guy/producers": "workspace:*"
   }
 }
