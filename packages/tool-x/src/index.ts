@@ -1,19 +1,4 @@
-import type { Reply, ReplyPublisher } from "@reply-guy/core";
+// Design pending: this package will implement the XReader port from @reply-guy/producers.
+// Until it is designed and built, the worker wires a stand-in that fails with "not built yet".
 
-export interface XToolConfig {
-  bearerToken: string;
-}
-
-export class XTool implements ReplyPublisher {
-  constructor(private readonly config: XToolConfig) {}
-
-  async publish(reply: Reply): Promise<{ id: string }> {
-    // Dummy implementation. Replace with a call to the X API.
-    console.log("Publishing X reply", {
-      bearerTokenConfigured: this.config.bearerToken.length > 0,
-      reply,
-    });
-
-    return { id: `dummy-${reply.inReplyToId}` };
-  }
-}
+export {};

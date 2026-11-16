@@ -1,14 +1,4 @@
-import type { Mention } from "@reply-guy/core";
+// Design pending: this package will implement the Triage port from @reply-guy/producers.
+// Until it is designed and built, the worker wires a stand-in that fails with "not built yet".
 
-export interface ModelToolConfig {
-  model: string;
-}
-
-export class ModelTool {
-  constructor(private readonly config: ModelToolConfig) {}
-
-  async generateReply(mention: Mention): Promise<string> {
-    // Dummy implementation. Replace with a call to a model provider.
-    return `[${this.config.model}] Thanks for the mention, @${mention.authorUsername}!`;
-  }
-}
+export {};
