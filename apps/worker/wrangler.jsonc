@@ -3,5 +3,27 @@
   "name": "reply-guy",
   "main": "src/index.ts",
   "compatibility_date": "2026-03-17",
-  "compatibility_flags": ["nodejs_compat"]
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  // One database for everything: kbs's event log, facts and steps, every row keyed by space. Create it
+  // with `wrangler d1 create reply-guy` and put its id here before the first deploy; local dev works
+  // without one. Migrations are generated: `pnpm db:schema` prints kbs's schema.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "reply-guy",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // The step queue only delivers: retries and giving up are counted on the step row by the engine, so
+  // the consumer acks everything it handled. One step per message.
+  "queues": {
+    "producers": [{ "binding": "STEPS", "queue": "reply-guy-steps" }],
+    "consumers": [
+      { "queue": "reply-guy-steps", "max_batch_size": 1, "max_retries": 3 }
+    ]
+  },
+  // The clock: sweep() resends lost steps and invalidates stale facts (a timeline after 10 minutes).
+  "triggers": { "crons": ["*/5 * * * *"] }
 }

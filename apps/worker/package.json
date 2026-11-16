@@ -4,17 +4,23 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "deploy": "wrangler deploy",
     "dev": "wrangler dev",
-    "typecheck": "tsc --project tsconfig.json"
+    "deploy": "wrangler deploy",
+    "db:schema": "node scripts/schema-sql.ts",
+    "db:migrate:local": "wrangler d1 migrations apply reply-guy --local",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc --project tsconfig.json && tsc --project tsconfig.test.json"
   },
   "dependencies": {
-    "@reply-guy/core": "workspace:*",
-    "@reply-guy/tool-model": "workspace:*",
-    "@reply-guy/tool-x": "workspace:*"
+    "@kbs/cloudflare": "workspace:*",
+    "@kbs/engine": "workspace:*",
+    "@reply-guy/producers": "workspace:*"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261113.1",
-    "wrangler": "^4.75.0"
+    "wrangler": "^4.75.0",
+    "@kbs/store-kysely": "workspace:*",
+    "@kbs/testing": "workspace:*",
+    "@reply-guy/facts": "workspace:*"
   }
 }
