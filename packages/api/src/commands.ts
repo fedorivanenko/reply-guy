@@ -11,7 +11,9 @@ import {
   type Interest,
   ME,
   type Timeline,
+  type Verdict,
   type Watch,
+  WINDOW_HOURS,
 } from "@reply-guy/facts";
 import type { Services } from "@reply-guy/producers";
 import { z } from "zod";
@@ -192,8 +194,19 @@ export const pull = command({
   },
 });
 
-/** The job that last read an account's timeline, if any of the recent ones did. */
-const lastPollOf = (jobs: JobRow[], accountId: string) =>
+/**
+ * Posts a day over what a timeline covers: the last WINDOW_HOURS before its read, or less when the
+ * watch began later. An hour is the least it counts, so a new watch does not look busy.
+ */
+function perDay(posts: number, since: string, readAt: string): number {
+  const end = Date.parse(readAt);
+  const start = Math.max(Date.parse(since), end - WINDOW_HOURS * 3600_000);
+  const days = Math.max(end - start, 3600_000) / 86_400_000;
+  return Math.round((posts / days) * 10) / 10;
+}
+
+/** The job that last pulled an account's timeline, if any of the recent ones did. */
+const lastPullOf = (jobs: JobRow[], accountId: string) =>
   jobs.find(
     (j) =>
       j.trigger.type === "invalidate" &&
@@ -203,36 +216,39 @@ const lastPollOf = (jobs: JobRow[], accountId: string) =>
 export const status = command({
   name: "status",
   description:
-    "Show what is watched and whether it is working: each account's last read and last poll, your interest, and recent jobs. With a job id, show that job: whether it finished and what it did.",
+    "Show what is watched and whether it is worth it: for each account its last read and last pull, how many posts a day it makes and how many of them were relevant to you (over the last 48 hours, or since the watch began), your interest, and recent jobs. Use it to decide what to unwatch. With a job id, show that job: whether it finished and what it did.",
   props: z.object({ jobId: z.string().optional() }),
   run: async (ctx, p) => {
     const space = spaceOf(ctx.userId);
     if (p.jobId) return { job: await ctx.engine.job(space, p.jobId) };
-    const [watches, timelines, jobs] = await Promise.all([
+    const [watches, timelines, verdicts, jobs] = await Promise.all([
       ctx.engine.facts(space, "watch"),
       ctx.engine.facts(space, "timeline"),
+      ctx.engine.facts(space, "verdict"),
       ctx.engine.jobs(space, 50),
     ]);
+    const relevant = new Set(
+      verdicts.filter((v) => (v.value as Verdict).relevant).map((v) => v.key),
+    );
     const watching = watches.map((w) => {
       const v = w.value as Watch;
-      const poll = lastPollOf(jobs, v.accountId);
+      const pulled = lastPullOf(jobs, v.accountId);
+      const read = timelines.find((t) => t.key === v.accountId);
+      const posts = (read?.value as Timeline | undefined)?.posts ?? [];
       return {
         handle: v.handle,
         since: v.since,
-        lastRead: timelines.find((t) => t.key === v.accountId)?.at ?? null,
-        lastPoll: poll
+        lastRead: read?.at ?? null,
+        lastPull: pulled
           ? {
-              finishedAt: poll.finishedAt,
-              failed: poll.outcome.failed,
-              reasons: poll.outcome.reasons,
+              finishedAt: pulled.finishedAt,
+              failed: pulled.outcome.failed,
+              reasons: pulled.outcome.reasons,
             }
           : null,
-        posts:
-          (
-            timelines.find((t) => t.key === v.accountId)?.value as
-              | Timeline
-              | undefined
-          )?.posts.length ?? 0,
+        posts: posts.length,
+        postsPerDay: read ? perDay(posts.length, v.since, read.at) : null,
+        relevant: posts.filter((p) => relevant.has(p.id)).length,
       };
     });
     return {
@@ -263,14 +279,21 @@ export const status = command({
     const watching = r.watching as {
       handle: string;
       lastRead: string | null;
-      lastPoll: { failed: number; reasons: string[] } | null;
+      lastPull: { failed: number; reasons: string[] } | null;
+      postsPerDay: number | null;
+      relevant: number;
+      posts: number;
     }[];
     const interest = r.interest as Interest | null;
     const lines = watching.map((w) => {
-      const problem = w.lastPoll?.failed
-        ? ` — last poll failed: ${w.lastPoll.reasons.at(-1) ?? "unknown"}`
+      const problem = w.lastPull?.failed
+        ? ` — last pull failed: ${w.lastPull.reasons.at(-1) ?? "unknown"}`
         : "";
-      return `- @${w.handle}: last read ${w.lastRead ?? "never"}${problem}`;
+      const rate =
+        w.postsPerDay === null
+          ? "not read yet"
+          : `${w.postsPerDay} posts/day, ${w.relevant} of ${w.posts} relevant`;
+      return `- @${w.handle}: ${rate}; last read ${w.lastRead ?? "never"}${problem}`;
     });
     return [
       watching.length

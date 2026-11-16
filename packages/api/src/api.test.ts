@@ -131,9 +131,21 @@ describe("JSON surface", () => {
     assert.deepEqual((await call("inbox")).body.pending, []);
 
     const status = await call("status");
-    assert.equal(
-      (status.body.watching as { handle: string }[])[0]?.handle,
-      "alice",
+    const [alice] = status.body.watching as {
+      handle: string;
+      posts: number;
+      postsPerDay: number;
+      relevant: number;
+    }[];
+    // Two posts in the hour since the watch began; one was relevant.
+    assert.deepEqual(
+      {
+        handle: alice?.handle,
+        posts: alice?.posts,
+        postsPerDay: alice?.postsPerDay,
+        relevant: alice?.relevant,
+      },
+      { handle: "alice", posts: 2, postsPerDay: 48, relevant: 1 },
     );
   });
 
