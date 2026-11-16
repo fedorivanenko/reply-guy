@@ -19,6 +19,8 @@
     "@reply-guy/producers": "workspace:*",
     "@reply-guy/api": "workspace:*",
     "@reply-guy/auth": "workspace:*",
+    "@reply-guy/tool-model": "workspace:*",
+    "@reply-guy/tool-x": "workspace:*",
     "better-auth": "1.6.34"
   },
   "devDependencies": {

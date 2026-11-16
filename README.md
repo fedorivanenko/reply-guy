@@ -18,7 +18,8 @@ Architecture, diagrams and decisions: [reply-guy architecture](https://claude.ai
 - `packages/producers` — reply-guy's producers, the ports they read X and the model through, and the registry.
 - `packages/auth` — Better Auth: email and password (no self sign-up), API keys, MCP OAuth with a minimal sign-in page; `whoIs(request)`.
 - `packages/api` — the commands (watch, unwatch, set_interest, inbox, mark, pull, status), as a JSON API and as MCP tools.
-- `packages/tool-x`, `packages/tool-model` — placeholders; design pending.
+- `packages/tool-x` — the X reader on X API v2 (app-only bearer token).
+- `packages/tool-model` — triage; v0 is a keyword stand-in.
 
 ## Setup
 
@@ -26,6 +27,7 @@ Architecture, diagrams and decisions: [reply-guy architecture](https://claude.ai
 pnpm install
 cd apps/worker
 printf 'BETTER_AUTH_SECRET=%s\n' "$(openssl rand -base64 32)" > .dev.vars
+echo 'X_BEARER_TOKEN=…' >> .dev.vars                     # your X app's bearer token (console.x.com)
 pnpm db:migrate:local                                   # kbs and Better Auth tables in local D1
 pnpm user:create --email you@example.com --password '…' # no self sign-up; prints a first API key
 pnpm dev                                                # wrangler dev
@@ -38,4 +40,4 @@ Call it:
 - MCP: point a client at `http://localhost:8787/mcp`. It finds the OAuth server, registers itself, and sends you to `/sign-in` once.
 
 Migrations are generated: `pnpm db:schema` (kbs) and `pnpm db:auth-schema` (Better Auth) print the SQL for a new migration file.
-The X reader and the triage model are stand-ins that fail with "not built yet" until they are designed.
+Without `X_BEARER_TOKEN`, every read from X fails and the job says so. Triage is a keyword stand-in until the model is designed. Nothing reads X on its own: call `pull`.

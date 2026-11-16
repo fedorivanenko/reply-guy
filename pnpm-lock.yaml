@@ -193,6 +193,12 @@ importers:
       '@reply-guy/producers':
         specifier: workspace:*
         version: link:../../packages/producers
+      '@reply-guy/tool-model':
+        specifier: workspace:*
+        version: link:../../packages/tool-model
+      '@reply-guy/tool-x':
+        specifier: workspace:*
+        version: link:../../packages/tool-x
       better-auth:
         specifier: 1.6.34
         version: 1.6.34

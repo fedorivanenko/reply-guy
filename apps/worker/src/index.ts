@@ -25,7 +25,7 @@ import {
   oAuthDiscoveryMetadata,
   oAuthProtectedResourceMetadata,
 } from "better-auth/plugins";
-import { notBuiltYet } from "./services.ts";
+import { servicesFor } from "./services.ts";
 
 // reply-guy on Cloudflare: routing and wiring only. Better Auth answers /api/auth/* and the OAuth
 // discovery documents; every other API call asks whoIs() first, then goes to the JSON or MCP surface
@@ -36,6 +36,8 @@ export interface Env {
   DB: D1Database;
   STEPS: Queue<StepMessage>;
   BETTER_AUTH_SECRET: string;
+  /** X's app-only bearer token; without it, reads from X fail and say so. */
+  X_BEARER_TOKEN?: string;
 }
 
 function engineFor(env: Env) {
@@ -43,7 +45,7 @@ function engineFor(env: Env) {
     registry,
     store: d1Store(env.DB).store,
     sink: queueSink(env.STEPS),
-    services: notBuiltYet,
+    services: servicesFor(env),
   });
 }
 
