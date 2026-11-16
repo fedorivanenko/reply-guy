@@ -56,7 +56,7 @@ describe("reply-guy on the engine", () => {
       w.post("101", "my take on evals", minutesAgo(30)),
       w.post("102", "lunch", minutesAgo(20)),
     );
-    const { engine, drain, clock } = await testEngine({
+    const { engine, run, drain, clock } = await testEngine({
       registry,
       services: w.services,
     });
@@ -65,13 +65,13 @@ describe("reply-guy on the engine", () => {
         (await engine.facts("u1", "inbox", "me"))[0]?.value as Inbox | undefined
       )?.pending.map((p) => p.postId);
 
-    await engine.run("u1", "interest.set", { topics: ["evals"] });
-    await engine.run("u1", "watch.set", { handle: "@alice" });
+    await run("u1", "interest.set", { topics: ["evals"] });
+    await run("u1", "watch.set", { handle: "@alice" });
     await drain();
     assert.deepEqual(await pending(), ["101"]);
     assert.deepEqual(w.judged.sort(), ["101", "102"]);
 
-    await engine.run("u1", "outcome.record", {
+    await run("u1", "outcome.record", {
       postId: "101",
       action: "replied",
     });
@@ -84,6 +84,12 @@ describe("reply-guy on the engine", () => {
     await drain();
     assert.deepEqual(await pending(), ["103"]);
     assert.deepEqual(w.judged.sort(), ["101", "102", "103"]);
+
+    // The poll is a job of its own, started by the clock, with what it found.
+    const [poll] = await engine.jobs("u1", 1);
+    assert.equal(poll?.trigger.actor.id, "clock");
+    assert.ok(poll?.finishedAt);
+    assert.equal(poll?.outcome.failed, 0);
   });
 
   it("re-judges open posts when your interest changes", async () => {
@@ -92,7 +98,7 @@ describe("reply-guy on the engine", () => {
       w.post("101", "evals", minutesAgo(30)),
       w.post("102", "lunch", minutesAgo(20)),
     );
-    const { engine, drain } = await testEngine({
+    const { engine, run, drain } = await testEngine({
       registry,
       services: w.services,
     });
@@ -101,12 +107,12 @@ describe("reply-guy on the engine", () => {
         (await engine.facts("u1", "inbox", "me"))[0]?.value as Inbox | undefined
       )?.pending.map((p) => p.postId);
 
-    await engine.run("u1", "interest.set", { topics: ["evals"] });
-    await engine.run("u1", "watch.set", { handle: "alice" });
+    await run("u1", "interest.set", { topics: ["evals"] });
+    await run("u1", "watch.set", { handle: "alice" });
     await drain();
     assert.deepEqual(await pending(), ["101"]);
 
-    await engine.run("u1", "interest.set", { topics: ["lunch"] });
+    await run("u1", "interest.set", { topics: ["lunch"] });
     await drain();
     assert.deepEqual(await pending(), ["102"]);
   });
@@ -114,12 +120,12 @@ describe("reply-guy on the engine", () => {
   it("keeps users apart", async () => {
     const w = world();
     w.timeline.push(w.post("101", "evals", minutesAgo(30)));
-    const { engine, drain } = await testEngine({
+    const { engine, run, drain } = await testEngine({
       registry,
       services: w.services,
     });
-    await engine.run("u1", "interest.set", { topics: ["evals"] });
-    await engine.run("u1", "watch.set", { handle: "alice" });
+    await run("u1", "interest.set", { topics: ["evals"] });
+    await run("u1", "watch.set", { handle: "alice" });
     await drain();
     assert.equal((await engine.facts("u2", "inbox")).length, 0);
     assert.equal((await engine.facts("u1", "inbox")).length, 1);
