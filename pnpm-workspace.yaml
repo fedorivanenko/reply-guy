@@ -1,6 +1,7 @@
 packages:
   - apps/*
   - packages/*
+  - packages/kbs/*
 
 allowBuilds:
   esbuild: true
