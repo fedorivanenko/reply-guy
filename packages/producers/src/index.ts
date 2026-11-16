@@ -1,0 +1,33 @@
+import { defineRegistry } from "@kbs/core";
+import { KINDS } from "@reply-guy/facts";
+import { inbox } from "./inbox.ts";
+import { interestSet, outcomeRecord, watchSet } from "./inputs.ts";
+import type { Services } from "./services.ts";
+import { timelineRead } from "./timeline.ts";
+import { postTriage } from "./triage.ts";
+
+export { inbox } from "./inbox.ts";
+export { interestSet, outcomeRecord, watchSet } from "./inputs.ts";
+export * from "./services.ts";
+export { newerId, READ_MAX, timelineRead } from "./timeline.ts";
+export { postTriage } from "./triage.ts";
+
+/** Every kind and producer reply-guy has, and how the engine builds a missing fact. */
+export const registry = defineRegistry<Services>({
+  kinds: KINDS,
+  producers: [
+    watchSet,
+    interestSet,
+    outcomeRecord,
+    timelineRead,
+    postTriage,
+    inbox,
+  ],
+  builders: {
+    timeline: {
+      producer: timelineRead.name,
+      input: (accountId) => ({ accountId }),
+    },
+    verdict: { producer: postTriage.name, input: (postId) => ({ postId }) },
+  },
+});

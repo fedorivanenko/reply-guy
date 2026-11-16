@@ -1,0 +1,439 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { factIn, factsOf, runProducer, TEST_NOW } from "@kbs/testing";
+import {
+  type Interest,
+  inboxKind,
+  interestKind,
+  KINDS,
+  ME,
+  outcomeKind,
+  type Post,
+  postKind,
+  timelineKind,
+  type Verdict,
+  verdictKind,
+  type Watch,
+  watchKind,
+} from "@reply-guy/facts";
+import {
+  inbox,
+  interestSet,
+  newerId,
+  outcomeRecord,
+  postTriage,
+  registry,
+  type Services,
+  timelineRead,
+  watchSet,
+  type XPost,
+  type XRead,
+} from "./index.ts";
+
+// --- fakes -----------------------------------------------------------------------------------
+
+interface Calls {
+  recentPosts: {
+    accountId: string;
+    sinceId: string | null;
+    startTime: string;
+  }[];
+  judge: string[];
+}
+
+function fakeServices(
+  opts: {
+    account?: XRead<{ accountId: string; handle: string } | null>;
+    posts?: XRead<XPost[]>;
+    score?: number;
+  } = {},
+): { services: Services; calls: Calls } {
+  const calls: Calls = { recentPosts: [], judge: [] };
+  return {
+    calls,
+    services: {
+      x: {
+        findAccount: async () =>
+          opts.account ?? {
+            ok: true,
+            value: { accountId: "42", handle: "alice" },
+          },
+        recentPosts: async (q) => {
+          calls.recentPosts.push({
+            accountId: q.accountId,
+            sinceId: q.sinceId,
+            startTime: q.startTime,
+          });
+          return opts.posts ?? { ok: true, value: [] };
+        },
+      },
+      triage: {
+        judge: async ({ post }) => {
+          calls.judge.push(post.id);
+          return {
+            score: opts.score ?? 0.9,
+            why: "asks about evals",
+            cost: 0.0001,
+          };
+        },
+      },
+    },
+  };
+}
+
+const hoursAgo = (h: number) =>
+  new Date(Date.parse(TEST_NOW) - h * 3600_000).toISOString();
+
+const watch = (over: Partial<Watch> = {}): Watch => ({
+  accountId: "42",
+  handle: "alice",
+  note: null,
+  since: hoursAgo(100),
+  ...over,
+});
+
+const xPost = (id: string, h: number, over: Partial<XPost> = {}): XPost => ({
+  id,
+  text: `post ${id}`,
+  type: "original",
+  quotedText: null,
+  inReplyToId: null,
+  createdAt: hoursAgo(h),
+  ...over,
+});
+
+const post = (id: string, h: number): Post => ({
+  id,
+  accountId: "42",
+  handle: "alice",
+  url: `https://x.com/alice/status/${id}`,
+  text: `post ${id}`,
+  type: "original",
+  quotedText: null,
+  inReplyToId: null,
+  createdAt: hoursAgo(h),
+});
+
+const interest: Interest = { topics: ["evals"], skip: [], threshold: 0.6 };
+
+const valuesOf = (
+  result: Awaited<ReturnType<typeof runProducer>>,
+  kind: { name: string },
+) =>
+  factsOf(result)
+    .filter((f) => f.kind.startsWith(`${kind.name}@`))
+    .map((f) => f.value);
+
+// --- tests -----------------------------------------------------------------------------------
+
+describe("registry", () => {
+  it("holds the six producers and builds timelines and verdicts", () => {
+    assert.equal(registry.producers.size, 6);
+    assert.equal(registry.builder("timeline")?.producer, "x.timeline.read");
+    assert.equal(registry.builder("verdict")?.producer, "post.triage");
+  });
+});
+
+describe("watch.set", () => {
+  it("resolves the handle and starts the watch now", async () => {
+    const { services } = fakeServices();
+    const result = await runProducer(watchSet, {
+      input: { handle: "@alice" },
+      kinds: KINDS,
+      services,
+    });
+    assert.deepEqual(valuesOf(result, watchKind), [
+      { accountId: "42", handle: "alice", note: null, since: TEST_NOW },
+    ]);
+    assert.equal(
+      watchSet.source(watchSet.input.parse({ handle: "@Alice" }), ""),
+      "watch|alice",
+    );
+  });
+
+  it("keeps when the watch started and its note when only props change", async () => {
+    const { services } = fakeServices();
+    const result = await runProducer(watchSet, {
+      input: { handle: "alice" },
+      kinds: KINDS,
+      services,
+      previous: [
+        factIn(
+          watchKind,
+          "42",
+          watch({ note: "ships evals", since: hoursAgo(5) }),
+        ),
+      ],
+    });
+    assert.deepEqual(valuesOf(result, watchKind), [
+      watch({ note: "ships evals", since: hoursAgo(5) }),
+    ]);
+  });
+
+  it("stops watching by returning nothing for its source", async () => {
+    const result = await runProducer(watchSet, {
+      input: { handle: "alice", watching: false },
+      kinds: KINDS,
+      services: fakeServices().services,
+    });
+    assert.deepEqual(factsOf(result), []);
+  });
+
+  it("gives up on an unknown handle, and waits when X rate-limits", async () => {
+    const unknown = await runProducer(watchSet, {
+      input: { handle: "nobody" },
+      kinds: KINDS,
+      services: fakeServices({ account: { ok: true, value: null } }).services,
+    });
+    assert.equal(unknown.ok, false);
+    const limited = await runProducer(watchSet, {
+      input: { handle: "alice" },
+      kinds: KINDS,
+      services: fakeServices({
+        account: {
+          ok: false,
+          reason: "rate limited",
+          later: true,
+          retryAfterSeconds: 60,
+        },
+      }).services,
+    });
+    assert.deepEqual(limited, {
+      ok: "later",
+      reason: "rate limited",
+      retryAfterSeconds: 60,
+    });
+  });
+});
+
+describe("interest.set and outcome.record", () => {
+  it("fills in defaults", async () => {
+    const result = await runProducer(interestSet, {
+      input: { topics: ["evals"] },
+      kinds: KINDS,
+    });
+    assert.deepEqual(valuesOf(result, interestKind), [interest]);
+  });
+
+  it("records an outcome keyed by the post", async () => {
+    const result = await runProducer(outcomeRecord, {
+      input: { postId: "7", action: "skipped" },
+      kinds: KINDS,
+    });
+    assert.deepEqual(
+      factsOf(result).map((f) => [f.key, f.value]),
+      [["7", { action: "skipped" }]],
+    );
+  });
+});
+
+describe("x.timeline.read", () => {
+  it("first read: asks from the window start, leaves reposts out, but moves the cursor past them", async () => {
+    const { services, calls } = fakeServices({
+      posts: {
+        ok: true,
+        value: [
+          xPost("103", 1, { type: "repost" }),
+          xPost("102", 2),
+          xPost("101", 3),
+        ],
+      },
+    });
+    const result = await runProducer(timelineRead, {
+      input: { accountId: "42" },
+      kinds: KINDS,
+      services,
+      facts: [factIn(watchKind, "42", watch())],
+    });
+    assert.deepEqual(calls.recentPosts, [
+      { accountId: "42", sinceId: null, startTime: hoursAgo(48) },
+    ]);
+    assert.deepEqual(valuesOf(result, timelineKind), [
+      {
+        accountId: "42",
+        newestId: "103",
+        posts: [
+          { id: "102", createdAt: hoursAgo(2) },
+          { id: "101", createdAt: hoursAgo(3) },
+        ],
+      },
+    ]);
+    assert.deepEqual(
+      valuesOf(result, postKind).map((p) => (p as Post).url),
+      ["https://x.com/alice/status/102", "https://x.com/alice/status/101"],
+    );
+  });
+
+  it("a new watch reads nothing from before it started", async () => {
+    const { services, calls } = fakeServices();
+    await runProducer(timelineRead, {
+      input: { accountId: "42" },
+      kinds: KINDS,
+      services,
+      facts: [factIn(watchKind, "42", watch({ since: hoursAgo(1) }))],
+    });
+    assert.equal(calls.recentPosts[0]?.startTime, hoursAgo(1));
+  });
+
+  it("next read: asks only after the cursor, keeps earlier posts, drops what left the window", async () => {
+    const { services, calls } = fakeServices({
+      posts: { ok: true, value: [xPost("104", 0.5)] },
+    });
+    const result = await runProducer(timelineRead, {
+      input: { accountId: "42" },
+      kinds: KINDS,
+      services,
+      facts: [factIn(watchKind, "42", watch())],
+      previous: [
+        factIn(timelineKind, "42", {
+          accountId: "42",
+          newestId: "103",
+          posts: [],
+        }),
+        factIn(postKind, "102", post("102", 2)),
+        factIn(postKind, "90", post("90", 49)),
+      ],
+    });
+    assert.equal(calls.recentPosts[0]?.sinceId, "103");
+    assert.deepEqual(
+      valuesOf(result, postKind).map((p) => (p as Post).id),
+      ["104", "102"],
+    );
+  });
+
+  it("an account no longer watched clears its timeline", async () => {
+    const result = await runProducer(timelineRead, {
+      input: { accountId: "42" },
+      kinds: KINDS,
+      services: fakeServices().services,
+      allowMissingReads: true,
+    });
+    assert.deepEqual(factsOf(result), []);
+  });
+
+  it("orders ids of any length", () => {
+    assert.equal(newerId("999", "1000"), "1000");
+    assert.equal(newerId(null, "5"), "5");
+  });
+});
+
+describe("post.triage", () => {
+  const facts = [
+    factIn(postKind, "102", post("102", 2)),
+    factIn(interestKind, ME, interest),
+  ];
+
+  it("is relevant when the score reaches your threshold", async () => {
+    const result = await runProducer(postTriage, {
+      input: { postId: "102" },
+      kinds: KINDS,
+      facts,
+      services: fakeServices({ score: 0.6 }).services,
+    });
+    assert.deepEqual(valuesOf(result, verdictKind), [
+      { relevant: true, score: 0.6, why: "asks about evals" },
+    ]);
+    assert.equal(result.ok === true && result.cost, 0.0001);
+  });
+
+  it("is not relevant below it, and clamps a wild score", async () => {
+    const low = await runProducer(postTriage, {
+      input: { postId: "102" },
+      kinds: KINDS,
+      facts,
+      services: fakeServices({ score: -3 }).services,
+    });
+    assert.deepEqual(valuesOf(low, verdictKind), [
+      { relevant: false, score: 0, why: "asks about evals" },
+    ]);
+  });
+
+  it("does not call the model before you set an interest", async () => {
+    const { services, calls } = fakeServices();
+    const result = await runProducer(postTriage, {
+      input: { postId: "102" },
+      kinds: KINDS,
+      facts: [factIn(postKind, "102", post("102", 2))],
+      services,
+      allowMissingReads: true,
+    });
+    assert.equal(result.ok, false);
+    assert.deepEqual(calls.judge, []);
+  });
+});
+
+describe("inbox", () => {
+  const verdict = (relevant: boolean, score: number): Verdict => ({
+    relevant,
+    score,
+    why: `why ${score}`,
+  });
+
+  it("asks for a timeline per watch and a verdict per open post", async () => {
+    const result = await runProducer(inbox, {
+      input: {},
+      kinds: KINDS,
+      facts: [
+        factIn(watchKind, "42", watch()),
+        factIn(postKind, "101", post("101", 3)),
+        factIn(postKind, "102", post("102", 2)),
+        factIn(outcomeKind, "101", { action: "replied" }),
+      ],
+    });
+    assert.deepEqual(result, {
+      ok: "missing",
+      missing: [
+        { kind: "timeline", key: "42" },
+        { kind: "verdict", key: "102" },
+      ],
+    });
+  });
+
+  it("lists relevant posts with no outcome, best first", async () => {
+    const result = await runProducer(inbox, {
+      input: {},
+      kinds: KINDS,
+      facts: [
+        factIn(watchKind, "42", watch()),
+        factIn(timelineKind, "42", {
+          accountId: "42",
+          newestId: "104",
+          posts: [],
+        }),
+        factIn(postKind, "101", post("101", 3)),
+        factIn(postKind, "102", post("102", 2)),
+        factIn(postKind, "103", post("103", 1)),
+        factIn(postKind, "104", post("104", 1)),
+        factIn(verdictKind, "101", verdict(true, 0.7)),
+        factIn(verdictKind, "102", verdict(true, 0.9)),
+        factIn(verdictKind, "103", verdict(false, 0.2)),
+        factIn(outcomeKind, "104", { action: "skipped" }),
+      ],
+    });
+    const [value] = valuesOf(result, inboxKind) as {
+      pending: { postId: string }[];
+    }[];
+    assert.deepEqual(
+      value?.pending.map((p) => p.postId),
+      ["102", "101"],
+    );
+  });
+
+  it("goes on without a verdict that could not be built", async () => {
+    const result = await runProducer(inbox, {
+      input: {},
+      kinds: KINDS,
+      facts: [
+        factIn(watchKind, "42", watch()),
+        factIn(timelineKind, "42", {
+          accountId: "42",
+          newestId: "102",
+          posts: [],
+        }),
+        factIn(postKind, "102", post("102", 2)),
+      ],
+      named: [{ kind: "verdict", key: "102" }],
+    });
+    assert.deepEqual(valuesOf(result, inboxKind), [{ pending: [] }]);
+  });
+});

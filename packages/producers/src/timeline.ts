@@ -1,0 +1,99 @@
+import { isOf, kindId, newFact, ref } from "@kbs/core";
+import {
+  type Post,
+  postKind,
+  type Timeline,
+  timelineKind,
+  WINDOW_HOURS,
+  watchKind,
+} from "@reply-guy/facts";
+import { z } from "zod";
+import { define, whenXFailed } from "./services.ts";
+
+/** At most this many posts per read; a busier account is read again on its next tick. */
+export const READ_MAX = 100;
+
+/** The newer of two X post ids (numeric strings of any length), or null when both are. */
+export function newerId(a: string | null, b: string | null): string | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  if (a.length !== b.length) return a.length > b.length ? a : b;
+  return a > b ? a : b;
+}
+
+/**
+ * Reads an account's new posts since the last read and records the account's timeline and each post
+ * inside the window. A new run replaces its source as a whole, so it returns every post still inside
+ * the window, the earlier ones taken from what it recorded last time: X is asked only for new ones.
+ */
+export const timelineRead = define({
+  name: "x.timeline.read",
+  version: 1,
+  label: "Read an account's new posts",
+  description: `Reads a watched account's posts since the last read, and records its timeline and each post of the last ${WINDOW_HOURS}h (reposts left out).`,
+  input: z.object({ accountId: z.string().min(1) }),
+  produces: [kindId(timelineKind), kindId(postKind)],
+  source: ({ accountId }) => `timeline|${accountId}`,
+  reads: ({ accountId }) => [ref(watchKind, accountId)],
+  mode: "queued",
+  async run({ input, get, previous, services, now }) {
+    const watch = get(watchKind, input.accountId);
+    // No longer watched: nothing for the source, which removes its timeline and posts.
+    if (!watch) return { ok: true, facts: [] };
+
+    const windowStart = new Date(
+      Math.max(
+        Date.parse(watch.since),
+        Date.parse(now) - WINDOW_HOURS * 3600_000,
+      ),
+    ).toISOString();
+    const before = previous.find((f) => isOf(f, timelineKind))?.value as
+      | Timeline
+      | undefined;
+    const kept = previous
+      .filter((f) => isOf(f, postKind))
+      .map((f) => f.value as Post);
+
+    const read = await services.x.recentPosts({
+      accountId: input.accountId,
+      sinceId: before?.newestId ?? null,
+      startTime: windowStart,
+      max: READ_MAX,
+    });
+    if (!read.ok) return whenXFailed(read);
+
+    const byId = new Map(kept.map((p) => [p.id, p]));
+    let newestId = before?.newestId ?? null;
+    for (const p of read.value) {
+      newestId = newerId(newestId, p.id);
+      if (p.type === "repost") continue;
+      byId.set(p.id, {
+        id: p.id,
+        accountId: input.accountId,
+        handle: watch.handle,
+        url: `https://x.com/${watch.handle}/status/${p.id}`,
+        text: p.text,
+        type: p.type,
+        quotedText: p.quotedText,
+        inReplyToId: p.inReplyToId,
+        createdAt: p.createdAt,
+      });
+    }
+    const posts = [...byId.values()]
+      .filter((p) => Date.parse(p.createdAt) >= Date.parse(windowStart))
+      .sort((a, b) => (newerId(a.id, b.id) === a.id ? -1 : 1));
+
+    const timeline: Timeline = {
+      accountId: input.accountId,
+      newestId,
+      posts: posts.map((p) => ({ id: p.id, createdAt: p.createdAt })),
+    };
+    return {
+      ok: true,
+      facts: [
+        newFact(timelineKind, input.accountId, timeline, now),
+        ...posts.map((p) => newFact(postKind, p.id, p, p.createdAt)),
+      ],
+    };
+  },
+});

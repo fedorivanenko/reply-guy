@@ -1,0 +1,19 @@
+{
+  "name": "@reply-guy/producers",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "test": "node --test \"src/**/*.test.ts\"",
+    "typecheck": "tsc --project tsconfig.json && tsc --project tsconfig.test.json"
+  },
+  "dependencies": {
+    "@kbs/core": "workspace:*",
+    "@reply-guy/facts": "workspace:*",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@kbs/testing": "workspace:*"
+  }
+}
