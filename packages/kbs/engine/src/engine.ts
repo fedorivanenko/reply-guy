@@ -200,6 +200,18 @@ export class Engine<S> {
     return this.store.jobs(spaceId, limit);
   }
 
+  /** What a space has queued or running: which producers, for which sources. */
+  async pending(
+    spaceId: string,
+  ): Promise<{ producer: string; source: string; state: string }[]> {
+    const steps = await this.store.stepsIn(spaceId, ["queued", "running"]);
+    return steps.map((s) => ({
+      producer: s.producer,
+      source: s.source,
+      state: s.state,
+    }));
+  }
+
   /** Runs one queued step: what a queue consumer calls with the step id it was sent. */
   async runStep(stepId: string): Promise<void> {
     const claimed = await this.claim(stepId);

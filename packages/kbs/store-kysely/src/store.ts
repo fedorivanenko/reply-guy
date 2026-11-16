@@ -250,6 +250,16 @@ export class KyselyStore implements Store {
     return rows.map(toJob);
   }
 
+  async stepsIn(spaceId: string, states: StepState[]): Promise<StepRow[]> {
+    const rows = await this.db
+      .selectFrom("kbs_steps")
+      .selectAll()
+      .where("space_id", "=", spaceId)
+      .where("state", "in", states)
+      .execute();
+    return rows.map(toStep);
+  }
+
   async stepsOfJob(
     spaceId: string,
     jobId: string,

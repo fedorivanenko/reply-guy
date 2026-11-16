@@ -113,6 +113,8 @@ export interface Store {
   job(spaceId: string, jobId: string): Promise<JobRow | null>;
   /** A space's jobs, newest first. */
   jobs(spaceId: string, limit: number): Promise<JobRow[]>;
+  /** A space's steps in these states. */
+  stepsIn(spaceId: string, states: StepState[]): Promise<StepRow[]>;
   /** A job's steps in these states. */
   stepsOfJob(
     spaceId: string,
