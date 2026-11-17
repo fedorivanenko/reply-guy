@@ -1,6 +1,8 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "reply-guy",
+  // Fedor's personal account: deploys from apps/worker can never land in another one.
+  "account_id": "dd7327d9f4f8191e75e7d2a8f491419c",
   "main": "src/index.ts",
   "compatibility_date": "2026-03-17",
   "compatibility_flags": ["nodejs_compat"],
@@ -18,14 +20,13 @@
       "/.well-known/*"
     ]
   },
-  // One database for everything: kbs's event log, facts and steps, every row keyed by space. Create it
-  // with `wrangler d1 create reply-guy` and put its id here before the first deploy; local dev works
-  // without one. Migrations are generated: `pnpm db:schema` prints kbs's schema.
+  // One database for everything: kbs's event log, facts and steps, every row keyed by space.
+  // Migrations are generated: `pnpm db:schema` prints kbs's schema.
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "reply-guy",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "811ceeb4-7e4c-40cf-b1fa-cf610f55b7f9",
       "migrations_dir": "migrations"
     }
   ],
@@ -36,5 +37,19 @@
     "consumers": [
       { "queue": "reply-guy-steps", "max_batch_size": 1, "max_retries": 3 }
     ]
+  },
+  // Only for operator scripts (pnpm user:create --remote): the same database, reached remotely.
+  // `wrangler deploy` never uses this environment.
+  "env": {
+    "remote": {
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "reply-guy",
+          "database_id": "811ceeb4-7e4c-40cf-b1fa-cf610f55b7f9",
+          "remote": true
+        }
+      ]
+    }
   }
 }

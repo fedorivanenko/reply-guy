@@ -1,6 +1,6 @@
 // Creates an account (there is no self sign-up) and its first API key, in the local D1 that
-// `wrangler dev` uses:
-//   pnpm user:create --email you@example.com --password '…' [--name You]
+// `wrangler dev` uses, or with --remote in the deployed one:
+//   pnpm user:create --email you@example.com --password '…' [--name You] [--remote]
 // Better Auth itself hashes the password and writes the rows, so they match what sign-in expects.
 import { parseArgs } from "node:util";
 import type { D1Database } from "@cloudflare/workers-types";
@@ -13,11 +13,12 @@ const { values } = parseArgs({
     email: { type: "string" },
     password: { type: "string" },
     name: { type: "string" },
+    remote: { type: "boolean", default: false },
   },
 });
 if (!values.email || !values.password) {
   console.error(
-    "Usage: pnpm user:create --email you@example.com --password '…' [--name You]",
+    "Usage: pnpm user:create --email you@example.com --password '…' [--name You] [--remote]",
   );
   process.exit(1);
 }
@@ -27,6 +28,7 @@ const proxy = await getPlatformProxy<{
   BETTER_AUTH_SECRET?: string;
 }>({
   configPath: "wrangler.jsonc",
+  ...(values.remote ? { environment: "remote" } : {}),
 });
 try {
   const auth = createAuth({
@@ -52,7 +54,9 @@ try {
   const key = await auth.api.createApiKey({
     body: { userId: user.id, name: "first key" },
   });
-  console.log(`Created ${user.email} (${user.id}).`);
+  console.log(
+    `Created ${user.email} (${user.id}) in the ${values.remote ? "deployed" : "local"} database.`,
+  );
   console.log(`API key (shown once; send it as x-api-key): ${key.key}`);
 } finally {
   await proxy.dispose();

@@ -42,5 +42,16 @@ Use it:
 - JSON: `curl -X POST localhost:8787/api/inbox -H "x-api-key: <key>"`; every command is `POST /api/<command>` with its props as the body.
 - MCP: point a client at `http://localhost:8787/mcp`. It finds the OAuth server, registers itself, and sends you to `/sign-in` once.
 
+Deploy (Cloudflare account pinned in `apps/worker/wrangler.jsonc`; wrangler acts as it through `CLOUDFLARE_API_TOKEN` in `apps/worker/.env`, gitignored):
+
+```bash
+cd apps/worker
+npx wrangler d1 migrations apply reply-guy --remote   # when there is a new migration
+pnpm run deploy                                       # builds the dashboard, then wrangler deploy
+pnpm user:create --remote --email you@example.com --password '…'
+```
+
+Secrets live in Cloudflare (`wrangler secret put BETTER_AUTH_SECRET`, `X_BEARER_TOKEN`), not in `.dev.vars`.
+
 Migrations are generated: `pnpm db:schema` (kbs) and `pnpm db:auth-schema` (Better Auth) print the SQL for a new migration file.
 Without `X_BEARER_TOKEN`, every read from X fails and the job says so. Triage is a keyword stand-in until the model is designed. Nothing reads X on its own: call `pull`.
