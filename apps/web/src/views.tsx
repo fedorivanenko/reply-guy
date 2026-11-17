@@ -1,7 +1,14 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { CommandError, type Pending } from "./api.ts";
 import { ago, useCommand, useInbox, useStatus } from "./data.ts";
-import { type InboxItem, InboxList, type Tab } from "./inbox/Inbox.tsx";
+import {
+  type Action,
+  type InboxItem,
+  InboxList,
+  type Reason,
+  type Tab,
+  UndoNotice,
+} from "./inbox/Inbox.tsx";
 
 // The four views: what is worth replying to, who you watch, what you care about, what ran.
 
@@ -77,15 +84,46 @@ function toItem(p: Pending, tab: Tab): InboxItem {
     p: p.score,
     kind: p.kind,
     tab,
+    picked: p.picked ?? false,
   };
 }
+
+const DONE: Record<Action, string> = {
+  replied: "Marked replied.",
+  skipped: "Skipped.",
+  not_for_me: "Not for you: the triage will learn from it.",
+  worth_answering: "Moved to reply: the triage will learn from it.",
+};
 
 export function InboxView() {
   const inbox = useInbox();
   const status = useStatus();
-  const mark = useCommand<{ postId: string; action: "replied" | "skipped" }>(
-    "mark",
+  const mark = useCommand<{
+    postId: string;
+    action: Action;
+    reason?: Reason;
+  }>("mark");
+  const unmark = useCommand<{ postId: string }>("unmark");
+  const [notice, setNotice] = useState<{ postId: string; text: string } | null>(
+    null,
   );
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 6000);
+    return () => clearTimeout(t);
+  }, [notice]);
+
+  const act = (postId: string, action: Action, reason?: Reason) =>
+    mark.mutate(
+      { postId, action, ...(reason ? { reason } : {}) },
+      { onSuccess: () => setNotice({ postId, text: DONE[action] }) },
+    );
+  const undo = () => {
+    if (!notice) return;
+    unmark.mutate({ postId: notice.postId });
+    setNotice(null);
+  };
+
   const watching = status.data?.watching.length ?? 0;
   const d = inbox.data;
   const items = [
@@ -110,7 +148,7 @@ export function InboxView() {
         </div>
         {watching > 0 && <PullButton label="Pull new posts" />}
       </header>
-      <Problem error={inbox.error ?? mark.error} />
+      <Problem error={inbox.error ?? mark.error ?? unmark.error} />
       {inbox.isSuccess && items.length === 0 && (
         <p className="empty">
           {watching === 0
@@ -122,12 +160,13 @@ export function InboxView() {
         <InboxList
           items={items}
           actions={{
-            busy: mark.isPending,
-            replied: (postId) => mark.mutate({ postId, action: "replied" }),
-            skipped: (postId) => mark.mutate({ postId, action: "skipped" }),
+            busy: mark.isPending || unmark.isPending,
+            act,
+            ...(notice ? { undo } : {}),
           }}
         />
       )}
+      {notice && <UndoNotice text={notice.text} onUndo={undo} />}
     </section>
   );
 }

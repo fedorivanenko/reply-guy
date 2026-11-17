@@ -146,6 +146,42 @@ describe("JSON surface", () => {
     );
     assert.deepEqual((await call("inbox")).body.pending, []);
 
+    // Undo brings it back; worth answering moves a filtered post to reply; not for me takes it out.
+    const ids = async (list: "pending" | "maybe" | "filtered") =>
+      ((await call("inbox")).body[list] as { postId: string }[]).map(
+        (p) => p.postId,
+      );
+    assert.equal((await call("unmark", { postId: "101" })).status, 200);
+    assert.deepEqual(await ids("pending"), ["101"]);
+    await call("mark", { postId: "102", action: "worth_answering" });
+    assert.deepEqual(await ids("pending"), ["102", "101"]);
+    assert.deepEqual(await ids("filtered"), []);
+    const picked = (await call("inbox")).body.pending as {
+      postId: string;
+      picked: boolean;
+    }[];
+    assert.deepEqual(
+      picked.map((p) => [p.postId, p.picked]),
+      [
+        ["102", true],
+        ["101", false],
+      ],
+    );
+    await call("mark", { postId: "102", action: "not_for_me", reason: "joke" });
+    assert.deepEqual(await ids("pending"), ["101"]);
+    assert.deepEqual(await ids("filtered"), []);
+    assert.equal(
+      (
+        await call("mark", {
+          postId: "101",
+          action: "not_for_me",
+          reason: "nope",
+        })
+      ).status,
+      400,
+    );
+    await call("mark", { postId: "101", action: "replied" });
+
     const status = await call("status");
     const [alice] = status.body.watching as {
       handle: string;
@@ -203,7 +239,16 @@ describe("MCP surface", () => {
     const tools = await rpc("tools/list");
     assert.deepEqual(
       (tools.result?.tools as { name: string }[]).map((t) => t.name),
-      ["watch", "unwatch", "set_interest", "inbox", "mark", "pull", "status"],
+      [
+        "watch",
+        "unwatch",
+        "set_interest",
+        "inbox",
+        "mark",
+        "unmark",
+        "pull",
+        "status",
+      ],
     );
   });
 

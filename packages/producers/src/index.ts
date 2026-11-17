@@ -1,13 +1,18 @@
 import { defineRegistry } from "@kbs/core";
 import { KINDS } from "@reply-guy/facts";
 import { inbox } from "./inbox.ts";
-import { interestSet, outcomeRecord, watchSet } from "./inputs.ts";
+import { interestSet, labelRecord, outcomeRecord, watchSet } from "./inputs.ts";
 import type { Services } from "./services.ts";
 import { timelineRead } from "./timeline.ts";
 import { postTriage } from "./triage.ts";
 
 export { inbox } from "./inbox.ts";
-export { interestSet, outcomeRecord, watchSet } from "./inputs.ts";
+export {
+  interestSet,
+  labelRecord,
+  outcomeRecord,
+  watchSet,
+} from "./inputs.ts";
 export * from "./services.ts";
 export { newerId, READ_MAX, timelineRead, upgradePost } from "./timeline.ts";
 export { KIND_WHY, postTriage } from "./triage.ts";
@@ -19,6 +24,7 @@ export const registry = defineRegistry<Services>({
     watchSet,
     interestSet,
     outcomeRecord,
+    labelRecord,
     timelineRead,
     postTriage,
     inbox,

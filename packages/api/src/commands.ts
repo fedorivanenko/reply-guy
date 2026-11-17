@@ -10,6 +10,7 @@ import {
   type Inbox,
   type Interest,
   ME,
+  notForMeReason,
   type Timeline,
   type Verdict,
   type Watch,
@@ -160,15 +161,45 @@ export const inbox = command({
 export const mark = command({
   name: "mark",
   description:
-    "Mark a pending post as replied or skipped; it leaves the inbox.",
+    "Mark a post in the inbox. replied or skipped: it leaves the inbox (skipped is 'not now', not a judgement). not_for_me, with an optional reason: it leaves the inbox and teaches the triage it was wrong to suggest it. worth_answering, for a maybe or filtered post: it moves to the posts to reply to and teaches the triage it was wrong to leave it out. unmark takes any of these back.",
   props: z.object({
     postId: z.string().min(1),
-    action: z.enum(["replied", "skipped"]),
+    action: z.enum(["replied", "skipped", "not_for_me", "worth_answering"]),
+    reason: notForMeReason
+      .optional()
+      .describe("Why it was not for you, for not_for_me"),
   }),
-  run: async (ctx, p) => ({
-    jobId: (await write(ctx, "outcome.record", p)).jobId,
-  }),
+  run: async (ctx, p) => {
+    const job =
+      p.action === "replied" || p.action === "skipped"
+        ? await write(ctx, "outcome.record", {
+            postId: p.postId,
+            action: p.action,
+          })
+        : await write(ctx, "label.record", {
+            postId: p.postId,
+            worth: p.action === "worth_answering",
+            ...(p.reason ? { reason: p.reason } : {}),
+          });
+    return { jobId: job.jobId };
+  },
   summarize: (r) => `Marked (job ${r.jobId}).`,
+});
+
+export const unmark = command({
+  name: "unmark",
+  description:
+    "Take back what mark did to a post: it is open again, in whichever list the triage puts it.",
+  props: z.object({ postId: z.string().min(1) }),
+  run: async (ctx, p) => {
+    await write(ctx, "outcome.record", { postId: p.postId, action: null });
+    const job = await write(ctx, "label.record", {
+      postId: p.postId,
+      worth: null,
+    });
+    return { jobId: job.jobId };
+  },
+  summarize: (r) => `Taken back (job ${r.jobId}).`,
 });
 
 export const pull = command({
@@ -327,6 +358,7 @@ export const COMMANDS: Command[] = [
   setInterest,
   inbox,
   mark,
+  unmark,
   pull,
   status,
 ];

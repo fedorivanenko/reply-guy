@@ -3,6 +3,7 @@ import {
   type InboxPost,
   inboxKind,
   interestKind,
+  labelKind,
   MAYBE_BELOW,
   ME,
   outcomeKind,
@@ -23,9 +24,9 @@ import { upgradePost } from "./timeline.ts";
  */
 export const inbox = define({
   name: "inbox",
-  version: 3,
+  version: 4,
   label: "Posts waiting for a reply",
-  description: `Lists the posts of the last ${WINDOW_HOURS}h that you have not replied to or skipped, best first: the relevant ones, the ones up to ${MAYBE_BELOW} under your threshold, and the rest.`,
+  description: `Lists the posts of the last ${WINDOW_HOURS}h that you have not replied to, skipped or judged not for you, best first: the relevant ones and the ones you picked, the ones up to ${MAYBE_BELOW} under your threshold, and the rest.`,
   input: z.object({}),
   produces: [kindId(inboxKind)],
   source: () => "inbox|me",
@@ -33,6 +34,7 @@ export const inbox = define({
     ref(watchKind, EVERY),
     ref(postKind, EVERY),
     ref(outcomeKind, EVERY),
+    ref(labelKind, EVERY),
     ref(interestKind, ME),
   ],
   standing: true,
@@ -48,7 +50,13 @@ export const inbox = define({
     const posts = every(postKind).filter(
       (p) => Date.parse(p.value.createdAt) >= windowStart,
     );
-    const done = new Set(every(outcomeKind).map((o) => o.key));
+    const labels = new Map(every(labelKind).map((l) => [l.key, l.value]));
+    // Replied, skipped, or not for you: out of the inbox.
+    const done = new Set([
+      ...every(outcomeKind).map((o) => o.key),
+      ...[...labels].filter(([, l]) => !l.worth).map(([key]) => key),
+    ]);
+    const picked = (key: string) => labels.get(key)?.worth === true;
 
     const missing = [
       ...every(watchKind).map((w) => ref(timelineKind, w.key)),
@@ -67,13 +75,15 @@ export const inbox = define({
     for (const { key, value } of posts) {
       if (done.has(key)) continue;
       const verdict = get(verdictKind, key);
-      if (!verdict) continue;
+      // You picked it: to reply, judged or not.
+      if (!verdict && !picked(key)) continue;
       const post = upgradePost(value);
-      const list = verdict.relevant
-        ? lists.pending
-        : verdict.score >= threshold - MAYBE_BELOW
-          ? lists.maybe
-          : lists.filtered;
+      const list =
+        picked(key) || verdict?.relevant
+          ? lists.pending
+          : (verdict?.score ?? 0) >= threshold - MAYBE_BELOW
+            ? lists.maybe
+            : lists.filtered;
       list.push({
         postId: key,
         handle: post.handle,
@@ -85,14 +95,17 @@ export const inbox = define({
         media: post.media,
         quoted: post.quoted,
         metrics: post.metrics,
-        score: verdict.score,
-        kind: verdict.kind,
-        why: verdict.why,
+        score: verdict?.score ?? 0,
+        kind: verdict?.kind ?? null,
+        why: picked(key) ? "You picked it." : (verdict?.why ?? ""),
+        picked: picked(key),
       });
     }
+    // What you picked first, then best first.
     for (const list of Object.values(lists))
       list.sort(
         (a, b) =>
+          Number(b.picked) - Number(a.picked) ||
           b.score - a.score ||
           Date.parse(b.createdAt) - Date.parse(a.createdAt),
       );

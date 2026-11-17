@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PostCard, type XPostView } from "../x/PostCard.tsx";
 
-// The inbox's look, whatever feeds it: the live inbox, or in development the local testing batch.
-// Each post is drawn the way X draws it, with reply-guy's judgement above and the actions below.
+// The inbox's look, whatever feeds it: the live worker or the dev panel's mock data. Each post is
+// drawn the way X draws it, with the triage's judgement above and what you can do with it below.
+// Keys: j/k move, o reply on X, r replied, s skip, x not for me, w worth answering, u undo.
 
 export type Tab = "reply" | "maybe" | "filtered";
 
@@ -12,13 +13,25 @@ export interface InboxItem {
   p: number;
   kind: string | null;
   tab: Tab;
-  /** Your own label, shown only for the testing batch. */
-  label?: string;
+  /** You marked it worth answering. */
+  picked?: boolean;
 }
 
+export type Action = "replied" | "skipped" | "not_for_me" | "worth_answering";
+export const REASONS = [
+  ["complaint", "Complaint"],
+  ["joke", "Joke"],
+  ["shout_out", "Shout-out"],
+  ["just_a_link", "Just a link"],
+  ["off_topic", "Off my topics"],
+  ["other", "Other"],
+] as const;
+export type Reason = (typeof REASONS)[number][0];
+
 export interface InboxActions {
-  replied?: (postId: string) => void;
-  skipped?: (postId: string) => void;
+  act: (postId: string, action: Action, reason?: Reason) => void;
+  /** Takes back the last action, while its notice shows. */
+  undo?: () => void;
   busy?: boolean;
 }
 
@@ -41,14 +54,8 @@ const TABS: { tab: Tab; label: string; note: string }[] = [
     note: "Judged not worth replying to. If one was, mark it: it teaches the triage.",
   },
 ];
-const REASONS = [
-  "Complaint",
-  "Joke",
-  "Shout-out",
-  "Just a link",
-  "Off my topics",
-  "Other",
-];
+
+const replyUrl = (id: string) => `https://x.com/intent/post?in_reply_to=${id}`;
 
 export function InboxList({
   items,
@@ -59,16 +66,77 @@ export function InboxList({
 }) {
   const [tab, setTab] = useState<Tab>("reply");
   const [order, setOrder] = useState<"best" | "new">("best");
+  const [focus, setFocus] = useState(0);
   const [why, setWhy] = useState<string | null>(null);
   const count = (t: Tab) => items.filter((i) => i.tab === t).length;
   const note = TABS.find((t) => t.tab === tab)?.note;
   const shown = items
     .filter((i) => i.tab === tab)
-    .sort((a, b) =>
-      order === "best"
-        ? b.p - a.p
-        : b.post.createdAt.localeCompare(a.post.createdAt),
+    .sort(
+      (a, b) =>
+        Number(b.picked ?? false) - Number(a.picked ?? false) ||
+        (order === "best"
+          ? b.p - a.p
+          : b.post.createdAt.localeCompare(a.post.createdAt)),
     );
+  const at = Math.min(focus, Math.max(0, shown.length - 1));
+  const current = shown[at];
+
+  // Moves the focus and keeps the focused post in view.
+  const move = (n: number) => {
+    setFocus(n);
+    requestAnimationFrame(() =>
+      document
+        .querySelector(".triage.focus")
+        ?.scrollIntoView({ block: "nearest", behavior: "smooth" }),
+    );
+  };
+
+  const act = (id: string, action: Action, reason?: Reason) => {
+    setWhy(null);
+    actions.act(id, action, reason);
+  };
+
+  // The keyboard works on the focused post; not while typing.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t?.closest("input, textarea, select, [contenteditable]")) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const id = current?.post.id;
+      const keys: Record<string, () => void> = {
+        j: () => move(Math.min(shown.length - 1, at + 1)),
+        k: () => move(Math.max(0, at - 1)),
+        u: () => actions.undo?.(),
+        ...(id && tab === "reply"
+          ? {
+              o: () => window.open(replyUrl(id), "_blank", "noreferrer"),
+              r: () => act(id, "replied"),
+              s: () => act(id, "skipped"),
+              x: () => {
+                setWhy(why === id ? null : id);
+                // The reasons open under the post, maybe off-screen: bring them into view.
+                requestAnimationFrame(() =>
+                  document
+                    .querySelector(".triage-reasons")
+                    ?.scrollIntoView({ block: "nearest", behavior: "smooth" }),
+                );
+              },
+            }
+          : {}),
+        ...(id && tab !== "reply"
+          ? { w: () => act(id, "worth_answering") }
+          : {}),
+      };
+      const run = keys[e.key];
+      if (run && !actions.busy) {
+        e.preventDefault();
+        run();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   return (
     <>
@@ -79,7 +147,11 @@ export function InboxList({
               key={t.tab}
               type="button"
               aria-pressed={tab === t.tab}
-              onClick={() => setTab(t.tab)}
+              onClick={() => {
+                setTab(t.tab);
+                setFocus(0);
+                setWhy(null);
+              }}
             >
               {t.label}
               <span className="n">{count(t.tab)}</span>
@@ -107,19 +179,24 @@ export function InboxList({
       </div>
       {note && <p className="note">{note}</p>}
       <ul className="posts">
-        {shown.map((i) => {
+        {shown.map((i, n) => {
           const id = i.post.id;
           return (
-            <li key={id} className="triage">
+            // biome-ignore lint/a11y/useKeyWithClickEvents: the keyboard has its own shortcuts (j/k).
+            <li
+              key={id}
+              className={`triage${n === at ? " focus" : ""}`}
+              onClick={() => setFocus(n)}
+            >
               <div className="triage-head">
-                {i.label && <span className="triage-you">you: {i.label}</span>}
+                {i.picked && <span className="picked">You picked</span>}
                 <span className="end">
                   {i.kind ? (
                     <span className={`kind ${i.kind}`}>
                       {KIND[i.kind] ?? i.kind}
                     </span>
                   ) : (
-                    <span>Not worth replying to</span>
+                    !i.picked && <span>Not worth replying to</span>
                   )}
                   <span
                     className="meter"
@@ -137,7 +214,7 @@ export function InboxList({
                   <>
                     <a
                       className="button primary"
-                      href={`https://x.com/intent/post?in_reply_to=${id}`}
+                      href={replyUrl(id)}
                       target="_blank"
                       rel="noreferrer"
                     >
@@ -146,52 +223,91 @@ export function InboxList({
                     <button
                       type="button"
                       className="secondary"
-                      disabled={actions.busy || !actions.replied}
-                      onClick={() => actions.replied?.(id)}
+                      disabled={actions.busy}
+                      onClick={() => act(id, "replied")}
                     >
                       Replied
                     </button>
                     <button
                       type="button"
                       className="secondary"
-                      disabled={actions.busy || !actions.skipped}
-                      onClick={() => actions.skipped?.(id)}
+                      disabled={actions.busy}
+                      onClick={() => act(id, "skipped")}
+                      title="Not now: not a judgement"
                     >
                       Skip
                     </button>
                     <button
                       type="button"
                       className="secondary"
+                      aria-expanded={why === id}
+                      disabled={actions.busy}
                       onClick={() => setWhy(why === id ? null : id)}
                     >
                       Not for me
                     </button>
                   </>
                 ) : (
-                  <button type="button" disabled title="Not built yet">
+                  <button
+                    type="button"
+                    disabled={actions.busy}
+                    onClick={() => act(id, "worth_answering")}
+                  >
                     Worth answering
                   </button>
                 )}
               </div>
               {why === id && (
                 <div className="triage-reasons">
-                  Why not? (not saved yet)
-                  {REASONS.map((r) => (
+                  Why not?
+                  {REASONS.map(([reason, label]) => (
                     <button
-                      key={r}
+                      key={reason}
                       type="button"
                       className="secondary"
-                      disabled
+                      disabled={actions.busy}
+                      onClick={() => act(id, "not_for_me", reason)}
                     >
-                      {r}
+                      {label}
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    className="link"
+                    disabled={actions.busy}
+                    onClick={() => act(id, "not_for_me")}
+                  >
+                    No reason
+                  </button>
                 </div>
               )}
             </li>
           );
         })}
       </ul>
+      <p className="keys note">
+        <kbd>j</kbd> <kbd>k</kbd> move · <kbd>o</kbd> reply on X · <kbd>r</kbd>{" "}
+        replied · <kbd>s</kbd> skip · <kbd>x</kbd> not for me · <kbd>w</kbd>{" "}
+        worth answering · <kbd>u</kbd> undo
+      </p>
     </>
+  );
+}
+
+/** The notice after an action, with Undo, for a few seconds. */
+export function UndoNotice({
+  text,
+  onUndo,
+}: {
+  text: string;
+  onUndo: () => void;
+}) {
+  return (
+    <div className="undo" role="status">
+      {text}
+      <button type="button" className="link" onClick={onUndo}>
+        Undo
+      </button>
+    </div>
   );
 }

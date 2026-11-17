@@ -131,6 +131,7 @@ function fictional(): Entry[] {
         score,
         kind: k as Pending["kind"],
         why: k ? (WHY[k] ?? "") : "Not worth replying to.",
+        picked: false,
         author: {
           name: handle.replace("_", " "),
           avatar: null,
@@ -264,9 +265,16 @@ export function mockBackend(
 
   const of = (b: Entry["bucket"]) =>
     world.entries
-      .filter((e) => e.bucket === b)
+      .filter((e) => e.bucket === b && !e.hidden)
       .map((e) => e.post)
-      .sort((a, b2) => b2.score - a.score);
+      .sort(
+        (a, b2) => Number(b2.picked) - Number(a.picked) || b2.score - a.score,
+      );
+  const entry = (postId: unknown) => {
+    const e = world.entries.find((x) => x.post.postId === postId);
+    if (!e) throw new CommandError(`No post ${String(postId)}`, []);
+    return e;
+  };
 
   const finishLater = () =>
     setTimeout(() => {
@@ -287,8 +295,28 @@ export function mockBackend(
       recentJobs: world.jobs,
     }),
     mark: (p) => {
-      world.entries = world.entries.filter((e) => e.post.postId !== p.postId);
-      world.jobs.unshift(job(`mark ${String(p.action)}`));
+      const e = entry(p.postId);
+      if (p.action === "worth_answering") {
+        e.was = e.bucket;
+        e.bucket = "pending";
+        e.post.picked = true;
+        e.post.why = "You picked it.";
+      } else e.hidden = true;
+      world.jobs.unshift(
+        job(
+          `mark ${String(p.action)}${p.reason ? ` (${String(p.reason)})` : ""}`,
+        ),
+      );
+      return { jobId: world.jobs[0]?.id };
+    },
+    unmark: (p) => {
+      const e = entry(p.postId);
+      e.hidden = false;
+      if (e.post.picked) {
+        e.post.picked = false;
+        e.bucket = e.was ?? e.bucket;
+      }
+      world.jobs.unshift(job("unmark"));
       return { jobId: world.jobs[0]?.id };
     },
     watch: (p) => {

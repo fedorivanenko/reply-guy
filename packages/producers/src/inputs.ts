@@ -1,8 +1,13 @@
-import { isOf, kindId, newFact } from "@kbs/core";
+import { isOf, kindId, newFact, ref } from "@kbs/core";
 import {
   interestKind,
+  type Label,
+  labelKind,
   ME,
+  notForMeReason,
   outcomeKind,
+  postKind,
+  verdictKind,
   type Watch,
   watchKind,
 } from "@reply-guy/facts";
@@ -78,22 +83,85 @@ export const interestSet = define({
   }),
 });
 
-/** Records what you did with a pending post, which takes it out of the inbox. */
+/** Records what you did with a pending post, which takes it out of the inbox; null takes it back. */
 export const outcomeRecord = define({
   name: "outcome.record",
-  version: 1,
+  version: 2,
   label: "Mark a post replied or skipped",
   description:
-    'Takes {"postId": "…", "action": "replied" | "skipped"}; the post leaves the inbox.',
+    'Takes {"postId": "…", "action": "replied" | "skipped" | null}; the post leaves the inbox, or with null comes back.',
   input: z.object({
     postId: z.string().min(1),
-    action: z.enum(["replied", "skipped"]),
+    action: z.enum(["replied", "skipped"]).nullable(),
   }),
   produces: [kindId(outcomeKind)],
   source: ({ postId }) => `outcome|${postId}`,
   mode: "inline",
   run: async ({ input, now }) => ({
     ok: true,
-    facts: [newFact(outcomeKind, input.postId, { action: input.action }, now)],
+    // Nothing for the source removes the outcome: the post is open again.
+    facts:
+      input.action === null
+        ? []
+        : [newFact(outcomeKind, input.postId, { action: input.action }, now)],
   }),
+});
+
+/**
+ * Records your judgement of a post: worth answering (it moves to reply) or not for you (it leaves
+ * the inbox), with an optional reason; null takes the judgement back. Keeps the post and the
+ * triage's verdict as they were, so the judgement still teaches after the post leaves the window.
+ */
+export const labelRecord = define({
+  name: "label.record",
+  version: 1,
+  label: "Judge a post worth answering, or not for you",
+  description:
+    'Takes {"postId": "…", "worth": true | false | null, "reason"?: "complaint" | "joke" | "shout_out" | "just_a_link" | "off_topic" | "other"}.',
+  input: z.object({
+    postId: z.string().min(1),
+    worth: z.boolean().nullable(),
+    reason: notForMeReason.optional(),
+  }),
+  produces: [kindId(labelKind)],
+  source: ({ postId }) => `label|${postId}`,
+  reads: ({ postId }) => [ref(postKind, postId), ref(verdictKind, postId)],
+  mode: "inline",
+  async run({ input, get, now }) {
+    if (input.worth === null) return { ok: true, facts: [] };
+    const post = get(postKind, input.postId);
+    if (!post) return { ok: false, reason: `No post ${input.postId}` };
+    const verdict = get(verdictKind, input.postId);
+    const value: Label = {
+      worth: input.worth,
+      reason: input.worth ? null : (input.reason ?? null),
+      post: {
+        handle: post.handle,
+        url: post.url,
+        type: post.type,
+        text: post.text,
+        quoted: post.quoted && {
+          author: post.quoted.author,
+          ownPost: post.quoted.ownPost,
+          text: post.quoted.text,
+        },
+        metrics: post.metrics && {
+          replies: post.metrics.replies,
+          reposts: post.metrics.reposts ?? null,
+          likes: post.metrics.likes,
+          views: post.metrics.views ?? null,
+        },
+        createdAt: post.createdAt,
+      },
+      verdict: verdict
+        ? {
+            relevant: verdict.relevant,
+            score: verdict.score,
+            kind: verdict.kind,
+            skill: verdict.skill,
+          }
+        : null,
+    };
+    return { ok: true, facts: [newFact(labelKind, input.postId, value, now)] };
+  },
 });

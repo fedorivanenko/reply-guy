@@ -52,6 +52,10 @@ export type Bucket = "pending" | "maybe" | "filtered";
 export interface Entry {
   bucket: Bucket;
   post: Pending;
+  /** Replied, skipped or not for you: out of the inbox until undone. */
+  hidden?: boolean;
+  /** Where it was before you picked it. */
+  was?: Bucket;
 }
 
 /** Where a probability lands, at a threshold: to reply, maybe (within MAYBE_BELOW under it), or filtered. */
@@ -123,6 +127,7 @@ export function testingBatch(threshold: number): Entry[] {
         score,
         kind: k as Pending["kind"],
         why: k ? (WHY[k] ?? "") : "Not worth replying to.",
+        picked: false,
       };
       return [{ bucket, post }];
     });

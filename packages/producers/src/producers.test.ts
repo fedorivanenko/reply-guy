@@ -7,6 +7,7 @@ import {
   inboxKind,
   interestKind,
   KINDS,
+  labelKind,
   ME,
   outcomeKind,
   type Post,
@@ -20,6 +21,7 @@ import {
 import {
   inbox,
   interestSet,
+  labelRecord,
   newerId,
   outcomeRecord,
   postTriage,
@@ -166,8 +168,8 @@ const valuesOf = (
 // --- tests -----------------------------------------------------------------------------------
 
 describe("registry", () => {
-  it("holds the six producers and builds timelines and verdicts", () => {
-    assert.equal(registry.producers.size, 6);
+  it("holds the seven producers and builds timelines and verdicts", () => {
+    assert.equal(registry.producers.size, 7);
     assert.equal(registry.builder("timeline")?.producer, "x.timeline.read");
     assert.equal(registry.builder("verdict")?.producer, "post.triage");
   });
@@ -677,5 +679,116 @@ describe("inbox", () => {
       [["101"], ["102", "103"], ["104"]],
     );
     assert.deepEqual(value?.pending[0]?.metrics, post("101", 3).metrics);
+  });
+
+  it("leaves out what is not for you; puts what you picked first, to reply", async () => {
+    const result = await runProducer(inbox, {
+      input: {},
+      kinds: KINDS,
+      facts: [
+        factIn(watchKind, "42", watch()),
+        factIn(interestKind, ME, interest),
+        factIn(timelineKind, "42", {
+          accountId: "42",
+          newestId: "103",
+          posts: [],
+        }),
+        factIn(postKind, "101", post("101", 3)),
+        factIn(postKind, "102", post("102", 2)),
+        factIn(postKind, "103", post("103", 1)),
+        factIn(verdictKind, "101", verdict(true, 0.9)),
+        factIn(verdictKind, "102", verdict(true, 0.8)),
+        factIn(verdictKind, "103", verdict(false, 0.1)),
+        factIn(labelKind, "102", label(false)),
+        factIn(labelKind, "103", label(true)),
+      ],
+    });
+    const [value] = valuesOf(result, inboxKind) as Inbox[];
+    assert.deepEqual(
+      value?.pending.map((p) => [p.postId, p.picked]),
+      [
+        ["103", true],
+        ["101", false],
+      ],
+    );
+    assert.deepEqual([value?.maybe, value?.filtered], [[], []]);
+  });
+});
+
+const label = (worth: boolean) => ({
+  worth,
+  reason: null,
+  post: {
+    handle: "alice",
+    url: "https://x.com/alice/status/1",
+    type: "original" as const,
+    text: "t",
+    quoted: null,
+    metrics: null,
+    createdAt: hoursAgo(1),
+  },
+  verdict: null,
+});
+
+describe("label.record", () => {
+  it("keeps the post and the verdict as they were when you judged", async () => {
+    const v: Verdict = {
+      relevant: true,
+      score: 0.8,
+      kind: "give_view",
+      why: "w",
+      skill: "test-skill",
+      answers: { a: 1 },
+    };
+    const result = await runProducer(labelRecord, {
+      input: { postId: "101", worth: false, reason: "joke" },
+      kinds: KINDS,
+      facts: [
+        factIn(postKind, "101", post("101", 3)),
+        factIn(verdictKind, "101", v),
+      ],
+    });
+    assert.deepEqual(valuesOf(result, labelKind), [
+      {
+        worth: false,
+        reason: "joke",
+        post: {
+          handle: "alice",
+          url: "https://x.com/alice/status/101",
+          type: "original",
+          text: "post 101",
+          quoted: null,
+          metrics: { replies: 1, reposts: 0, likes: 2, views: 30 },
+          createdAt: hoursAgo(3),
+        },
+        verdict: {
+          relevant: true,
+          score: 0.8,
+          kind: "give_view",
+          skill: "test-skill",
+        },
+      },
+    ]);
+  });
+
+  it("worth answering has no reason; null takes the judgement back", async () => {
+    const worth = await runProducer(labelRecord, {
+      input: { postId: "101", worth: true, reason: "joke" },
+      kinds: KINDS,
+      facts: [factIn(postKind, "101", post("101", 3))],
+      allowMissingReads: true,
+    });
+    const [l] = valuesOf(worth, labelKind) as {
+      reason: string | null;
+      verdict: unknown;
+    }[];
+    assert.deepEqual([l?.reason, l?.verdict], [null, null]);
+    const back = await runProducer(labelRecord, {
+      input: { postId: "101", worth: null },
+      kinds: KINDS,
+      facts: [],
+      allowMissingReads: true,
+    });
+    assert.deepEqual([back.ok, valuesOf(back, labelKind)], [true, []]);
   });
 });

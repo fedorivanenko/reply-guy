@@ -200,6 +200,55 @@ export const verdictKind = defineKind({
   digest: (v) => digestOf([v.relevant, Math.round(v.score * 20), v.kind]),
 });
 
+/** Why a post was not for you: a fixed list, so the triage's learning can count them. */
+export const NOT_FOR_ME_REASONS = [
+  "complaint",
+  "joke",
+  "shout_out",
+  "just_a_link",
+  "off_topic",
+  "other",
+] as const;
+export const notForMeReason = z.enum(NOT_FOR_ME_REASONS);
+export type NotForMeReason = z.output<typeof notForMeReason>;
+
+/**
+ * Your judgement of a post, from props: worth answering or not for you, and why not. Keyed by post
+ * id. It keeps what the post was and what the triage said of it when you judged, so it still
+ * teaches the triage after the post has left the window.
+ */
+export const labelKind = defineKind({
+  name: "label",
+  version: 1,
+  label: "Your judgement of a post",
+  value: z.object({
+    worth: z.boolean(),
+    reason: notForMeReason.nullable(),
+    post: z.object({
+      handle: z.string().min(1),
+      url: z.string().url(),
+      type: postType,
+      text: z.string(),
+      quoted: z
+        .object({ author: z.string(), ownPost: z.boolean(), text: z.string() })
+        .nullable(),
+      metrics: postMetrics.nullable(),
+      createdAt: isoDate,
+    }),
+    /** What the triage said when you judged; null when it had not judged the post. */
+    verdict: z
+      .object({
+        relevant: z.boolean(),
+        score: z.number().min(0).max(1),
+        kind: replyKind.nullable(),
+        skill: z.string(),
+      })
+      .nullable(),
+  }),
+  freshness: "never",
+  digest: (v) => digestOf([v.worth, v.reason]),
+});
+
 /** A post in the inbox: what it takes to show it as X does, and the triage's judgement of it. */
 const inboxPost = z.object({
   postId: z.string().min(1),
@@ -215,6 +264,8 @@ const inboxPost = z.object({
   score: z.number().min(0).max(1),
   kind: replyKind.nullable(),
   why: z.string(),
+  /** You marked it worth answering: it is to reply whatever the triage said. */
+  picked: z.boolean(),
 });
 export type InboxPost = z.output<typeof inboxPost>;
 
@@ -227,7 +278,7 @@ export const MAYBE_BELOW = 0.15;
  */
 export const inboxKind = defineKind({
   name: "inbox",
-  version: 3,
+  version: 4,
   label: "Posts waiting for a reply",
   value: z.object({
     pending: z.array(inboxPost),
@@ -238,7 +289,7 @@ export const inboxKind = defineKind({
   digest: (v) =>
     digestOf(
       [v.pending, v.maybe, v.filtered].map((list) =>
-        list.map((p) => [p.postId, p.score, p.kind, p.why]),
+        list.map((p) => [p.postId, p.score, p.kind, p.why, p.picked]),
       ),
     ),
 });
@@ -246,6 +297,7 @@ export const inboxKind = defineKind({
 export type Watch = z.output<typeof watchKind.value>;
 export type Interest = z.output<typeof interestKind.value>;
 export type Outcome = z.output<typeof outcomeKind.value>;
+export type Label = z.output<typeof labelKind.value>;
 export type Post = z.output<typeof postKind.value>;
 export type Timeline = z.output<typeof timelineKind.value>;
 export type Verdict = z.output<typeof verdictKind.value>;
@@ -255,6 +307,7 @@ export const KINDS = [
   watchKind,
   interestKind,
   outcomeKind,
+  labelKind,
   postKind,
   timelineKind,
   verdictKind,
