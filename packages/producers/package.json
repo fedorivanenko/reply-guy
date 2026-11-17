@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@kbs/core": "workspace:*",
+    "@kbs/skill": "workspace:*",
     "@reply-guy/facts": "workspace:*",
     "zod": "4.6.5"
   },

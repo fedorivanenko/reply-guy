@@ -1,12 +1,20 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { revise } from "@kbs/skill";
 import type { Interest, Post } from "@reply-guy/facts";
 import {
   type Fetch,
   jevTriage,
+  REV3,
   SKILL_ID,
+  TRIAGE,
   unconfiguredTriage,
 } from "./index.ts";
+import {
+  GOLDEN_KIND,
+  GOLDEN_KIND_CHOICES,
+  GOLDEN_WORTH_REPLYING,
+} from "./rev3.golden.ts";
 
 // Jev triage against canned AI Gateway answers: what it sends, and what it makes of the answer.
 
@@ -89,7 +97,7 @@ describe("jev triage", () => {
         provider_metadata: { gateway: { cost: "0.00004" } },
       },
     });
-    const judged = await triage.judge({ post, interest });
+    const judged = await triage.judge({ post, interest, skill: null });
     assert.equal(sent[0]?.auth, "Bearer k3y");
     assert.equal(sent[0]?.body.model, "typesafe-ai/jev-1.14.0");
     const questions = sent[0]?.body.questions as { name: string }[];
@@ -123,12 +131,12 @@ describe("jev triage", () => {
           { name: "kind", choice: "none" },
         ],
       },
-    }).triage.judge({ post, interest });
+    }).triage.judge({ post, interest, skill: null });
     assert.equal(odd.ok && odd.kind, null);
     const empty = await fake({
       status: 200,
       body: { answers: [] },
-    }).triage.judge({ post, interest });
+    }).triage.judge({ post, interest, skill: null });
     assert.deepEqual(empty, {
       ok: false,
       reason: "Jev gave no answer to worth_replying",
@@ -141,12 +149,12 @@ describe("jev triage", () => {
     const broke = await fake({
       status: 402,
       body: { error: "no credits" },
-    }).triage.judge({ post, interest });
+    }).triage.judge({ post, interest, skill: null });
     assert.equal(broke.ok === false && broke.later, false);
     const busy = await fake({
       status: 429,
       headers: { "retry-after": "30" },
-    }).triage.judge({ post, interest });
+    }).triage.judge({ post, interest, skill: null });
     assert.deepEqual(
       busy.ok === false && [busy.later, busy.retryAfterSeconds],
       [true, 30],
@@ -157,6 +165,7 @@ describe("jev triage", () => {
     const judged = await unconfiguredTriage("No AI Gateway key").judge({
       post,
       interest,
+      skill: null,
     });
     assert.deepEqual(judged, {
       ok: false,
@@ -164,5 +173,74 @@ describe("jev triage", () => {
       later: false,
       retryAfterSeconds: null,
     });
+  });
+
+  const ok = {
+    status: 200,
+    body: {
+      answers: [
+        { name: "worth_replying", type: "predicate", probability: 0.7 },
+      ],
+    },
+  };
+
+  it("sends rev 3 exactly as Jev was asked before typed skills", async () => {
+    const { triage, sent } = fake(ok);
+    await triage.judge({ post, interest, skill: null });
+    assert.equal(
+      JSON.stringify(sent[0]?.body.questions),
+      JSON.stringify([
+        {
+          type: "predicate",
+          name: "worth_replying",
+          instructions: GOLDEN_WORTH_REPLYING,
+        },
+        {
+          type: "choice",
+          name: "kind",
+          instructions: GOLDEN_KIND,
+          choices: GOLDEN_KIND_CHOICES,
+        },
+      ]),
+    );
+  });
+
+  it("asks with the promoted revision, and records it on the verdict", async () => {
+    const { triage, sent } = fake(ok);
+    const rev4 = revise(TRIAGE, REV3, {
+      rev: "rev4",
+      note: "hiring posts are noise",
+      edits: [
+        {
+          op: "add",
+          decision: "worth_replying",
+          rule: { id: "hiring", text: "a job ad;", group: "noise" },
+          before: "complaint",
+        },
+      ],
+    });
+    const judged = await triage.judge({ post, interest, skill: rev4 });
+    const [worth] = sent[0]?.body.questions as { instructions: string }[];
+    assert.match(
+      worth?.instructions ?? "",
+      /whoever wrote it:\n- a job ad;\n- a complaint/,
+    );
+    assert.equal(judged.ok && judged.skill, "post.triage@2/rev4");
+  });
+
+  it("refuses a revision that breaks the contract, and asks nothing", async () => {
+    const { triage, sent } = fake(ok);
+    const broken = structuredClone(REV3);
+    broken.rev = "rev9";
+    broken.cutoff = 0.99;
+    const judged = await triage.judge({ post, interest, skill: broken });
+    assert.deepEqual(judged, {
+      ok: false,
+      reason:
+        "The active skill post.triage@2/rev9 breaks its contract: cut-off 0.99 is outside 0.4..0.85",
+      later: false,
+      retryAfterSeconds: null,
+    });
+    assert.equal(sent.length, 0);
   });
 });

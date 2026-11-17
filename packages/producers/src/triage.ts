@@ -4,6 +4,7 @@ import {
   ME,
   postKind,
   type ReplyKind,
+  skillActiveKind,
   verdictKind,
 } from "@reply-guy/facts";
 import { z } from "zod";
@@ -20,7 +21,7 @@ export const KIND_WHY: Record<ReplyKind, string> = {
 /**
  * Judges whether one post is worth replying to for you, with the triage (Jev): a probability and the
  * reply that would fit. Your threshold decides what is relevant. Runs again when your interest
- * changes, since it reads it.
+ * changes, and when a new skill revision is promoted, since it reads both.
  */
 export const postTriage = define({
   name: "post.triage",
@@ -31,7 +32,11 @@ export const postTriage = define({
   input: z.object({ postId: z.string().min(1) }),
   produces: [kindId(verdictKind)],
   source: ({ postId }) => `verdict|${postId}`,
-  reads: ({ postId }) => [ref(postKind, postId), ref(interestKind, ME)],
+  reads: ({ postId }) => [
+    ref(postKind, postId),
+    ref(interestKind, ME),
+    ref(skillActiveKind, "post.triage"),
+  ],
   mode: "queued",
   async run({ input, get, services, now }) {
     const post = get(postKind, input.postId);
@@ -43,7 +48,9 @@ export const postTriage = define({
         ok: false,
         reason: "No interest set yet: call set_interest first",
       };
-    const judged = await services.triage.judge({ post, interest });
+    // The promoted revision, or none: the triage then uses the one it ships with.
+    const skill = get(skillActiveKind, "post.triage")?.skill ?? null;
+    const judged = await services.triage.judge({ post, interest, skill });
     if (!judged.ok) return whenXFailed(judged);
 
     const score = Math.min(1, Math.max(0, judged.probability));

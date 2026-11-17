@@ -1,19 +1,15 @@
+import { check, questions, type Skill, skillId } from "@kbs/skill";
 import { REPLY_KINDS, type ReplyKind } from "@reply-guy/facts";
 import type { Judged, Triage } from "@reply-guy/producers";
-import {
-  DECISION_MODEL,
-  KIND,
-  KIND_CHOICES,
-  SKILL_ID,
-  WORTH_REPLYING,
-} from "./skill.ts";
+import { DECISION_MODEL, REV3, TRIAGE, type TriageVars } from "./skill.ts";
 
 // The Triage port on TypeSafe's Jev, through Vercel AI Gateway's Decisions API: one call per post,
 // two closed questions (is it worth replying to: a probability; what kind of reply: a choice). The
-// questions are the skill (skill.ts); the post goes as one JSON object. The raw answers come back
+// questions are rendered from the skill: the active revision when there is one, else rev 3
+// (skill.ts); a revision that breaks the contract is refused. The post goes as one JSON object. The raw answers come back
 // with the judgement, so the cut-off can be re-tuned later without asking again.
 
-export { DECISION_MODEL, SKILL_ID } from "./skill.ts";
+export { DECISION_MODEL, REV3, SKILL_ID, TRIAGE } from "./skill.ts";
 
 /** The part of fetch this uses, so it runs anywhere fetch does and tests pass a fake. */
 export type Fetch = (
@@ -51,18 +47,25 @@ const failed = (
 
 export function jevTriage(options: JevTriageOptions): Triage {
   const fetchFn = options.fetch ?? globalFetch();
-  const questions = [
-    {
-      type: "predicate",
-      name: "worth_replying",
-      instructions: WORTH_REPLYING,
-    },
-    { type: "choice", name: "kind", instructions: KIND, choices: KIND_CHOICES },
-  ];
+  /** The Decisions API's questions for a revision, keys in the order Jev has always been sent. */
+  const asked = (skill: Skill) =>
+    questions(TRIAGE, skill).map((q) => ({
+      type: q.type,
+      name: q.name,
+      instructions: q.instructions,
+      ...(q.choices ? { choices: q.choices } : {}),
+    }));
+  const rev3 = asked(REV3);
 
   return {
-    async judge({ post, interest }) {
-      const input = {
+    async judge({ post, interest, skill }) {
+      const problems = skill ? check(TRIAGE, skill) : [];
+      if (skill && problems.length)
+        return failed(
+          `The active skill ${skillId(skill)} breaks its contract: ${problems.join("; ")}`,
+          false,
+        );
+      const input: TriageVars = {
         me: interest.me,
         topics: interest.topics,
         skip: interest.skip,
@@ -91,7 +94,7 @@ export function jevTriage(options: JevTriageOptions): Triage {
           body: JSON.stringify({
             model: DECISION_MODEL,
             input: JSON.stringify(input),
-            questions,
+            questions: skill ? asked(skill) : rev3,
           }),
         });
       } catch (e) {
@@ -130,7 +133,7 @@ export function jevTriage(options: JevTriageOptions): Triage {
         ok: true,
         probability,
         kind: chosen,
-        skill: SKILL_ID,
+        skill: skillId(skill ?? REV3),
         answers,
         cost: num(Number(body?.provider_metadata?.gateway?.cost)),
       };

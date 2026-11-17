@@ -12,6 +12,7 @@ import {
   outcomeKind,
   type Post,
   postKind,
+  skillActiveKind,
   timelineKind,
   type Verdict,
   verdictKind,
@@ -74,7 +75,7 @@ function fakeServices(
         },
       },
       triage: {
-        judge: async ({ post }) => {
+        judge: async ({ post, skill }) => {
           calls.judge.push(post.id);
           if (opts.failed)
             return {
@@ -87,7 +88,7 @@ function fakeServices(
             ok: true,
             probability: opts.score ?? 0.9,
             kind: opts.kind === undefined ? "ask_craft" : opts.kind,
-            skill: "test-skill",
+            skill: skill ? `promoted:${skill.rev}` : "test-skill",
             answers: { raw: true },
             cost: 0.0001,
           };
@@ -507,6 +508,8 @@ describe("post.triage", () => {
       input: { postId: "102" },
       kinds: KINDS,
       facts,
+      // No skill promoted: the triage uses the one it ships with.
+      allowMissingReads: true,
       services: fakeServices({ score: 0.6 }).services,
     });
     assert.deepEqual(valuesOf(result, verdictKind), [
@@ -527,6 +530,8 @@ describe("post.triage", () => {
       input: { postId: "102" },
       kinds: KINDS,
       facts,
+      // No skill promoted: the triage uses the one it ships with.
+      allowMissingReads: true,
       services: fakeServices({ score: -3 }).services,
     });
     assert.deepEqual(valuesOf(low, verdictKind), [
@@ -546,6 +551,8 @@ describe("post.triage", () => {
       input: { postId: "102" },
       kinds: KINDS,
       facts,
+      // No skill promoted: the triage uses the one it ships with.
+      allowMissingReads: true,
       services: fakeServices({ failed: "No AI Gateway key" }).services,
     });
     assert.deepEqual(result, { ok: false, reason: "No AI Gateway key" });
@@ -562,6 +569,31 @@ describe("post.triage", () => {
     });
     assert.equal(result.ok, false);
     assert.deepEqual(calls.judge, []);
+  });
+
+  it("judges with the promoted skill revision when there is one", async () => {
+    const result = await runProducer(postTriage, {
+      input: { postId: "102" },
+      kinds: KINDS,
+      facts: [
+        ...facts,
+        factIn(skillActiveKind, "post.triage", {
+          skill: {
+            contract: "post.triage@2",
+            rev: "rev4",
+            parent: "rev3",
+            note: "",
+            cutoff: 0.6,
+            decisions: {},
+            cases: [],
+          },
+          why: "won by 3 points",
+        }),
+      ],
+      services: fakeServices({ score: 0.9 }).services,
+    });
+    const [verdict] = valuesOf(result, verdictKind) as Verdict[];
+    assert.equal(verdict?.skill, "promoted:rev4");
   });
 });
 

@@ -1,10 +1,16 @@
 # Skill: post.triage — rev 3 (Jev)
 
-Status: BUILT (2026-11-17). The live wording is `src/skill.ts`; this file is its write-up and test record. Triage runs as two closed decisions on TypeSafe's Jev
+Status: BUILT (2026-11-17). The live wording is `REV3` in `src/skill.ts`, a kbs typed skill (`@kbs/skill`)
+checked against the `TRIAGE` contract; this file is its write-up and test record. Triage runs as two closed decisions on TypeSafe's Jev
 (`typesafe-ai/jev-1.14.0`) through Vercel AI Gateway's Decisions API, not as free text from a general model.
 Written from the user's own judgement of 20 posts by @caidanwilliams and tested blind on them (Results).
-The code side, the contract, is `post.triage@2`. Everything below the contract is the skill: data that can
-change without a deploy.
+The code side, the contract, is `post.triage@2` (`TRIAGE`: what Jev is given, the two decisions and their
+shapes, the names the wording may mention, the cut-off range 0.4–0.85). Everything below the contract is the
+skill: data, typed in three bands. Strict: the decisions, the kinds' keys, the cut-off, the anchor cases.
+Light: the rules, each an id (`complaint`, `joke`, `bare-link`, `offhand-riff`, `shout-out`, `praise`,
+`quotes`, `default-yes`) and free text. Free: the guidance and the layout. A revision is rev 3 plus typed
+edits (`revise`), refused if it breaks the contract; once promoted as the `skill.active` fact, `post.triage`
+judges with it. Typed rev 3 renders exactly the text sent before (`src/rev3.golden.ts`, tested).
 
 ## What it decides
 
@@ -43,7 +49,7 @@ posts that pass can be added later with a small text model, if the kind proves n
 
 ### Question 1: `worth_replying` (predicate)
 
-The wording is in `src/skill.ts` (`WORTH_REPLYING`). Since rev 3 was tested it drops the relationship rule:
+The wording is in `src/skill.ts` (`REV3.decisions.worth_replying`). Since rev 3 was tested it drops the relationship rule:
 everyone you watch gets the default-yes rule for posts that are not noise, and your topics and skips only
 raise or lower the odds.
 

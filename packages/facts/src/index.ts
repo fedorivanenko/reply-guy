@@ -1,4 +1,5 @@
 import { defineKind, digestOf } from "@kbs/core";
+import { skillId, skillSchema } from "@kbs/skill";
 import { z } from "zod";
 
 // reply-guy's fact kinds: what one user's space holds. Every one is returned by a producer; the ones
@@ -294,6 +295,24 @@ export const inboxKind = defineKind({
     ),
 });
 
+/**
+ * The skill revision a model-calling producer uses, keyed by the producer ("post.triage"). Absent
+ * until a revision is promoted: the producer then uses the one it ships with. A new one makes the
+ * producer judge again everything it judged.
+ */
+export const skillActiveKind = defineKind({
+  name: "skill.active",
+  version: 1,
+  label: "The skill revision in use",
+  value: z.object({
+    skill: skillSchema,
+    /** Why it is the one in use: what it won by, or that you chose it. */
+    why: z.string(),
+  }),
+  freshness: "never",
+  digest: (v) => digestOf(skillId(v.skill)),
+});
+
 export type Watch = z.output<typeof watchKind.value>;
 export type Interest = z.output<typeof interestKind.value>;
 export type Outcome = z.output<typeof outcomeKind.value>;
@@ -312,4 +331,5 @@ export const KINDS = [
   timelineKind,
   verdictKind,
   inboxKind,
+  skillActiveKind,
 ];

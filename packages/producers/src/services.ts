@@ -1,4 +1,5 @@
 import { defineProducer, type Produced, type Producer } from "@kbs/core";
+import type { Skill } from "@kbs/skill";
 import type {
   Interest,
   Post,
@@ -93,7 +94,12 @@ export type Judged =
 
 /** Judges one post for you. tool-model implements it on Jev; tests pass fakes. */
 export interface Triage {
-  judge(query: { post: Post; interest: Interest }): Promise<Judged>;
+  /** `skill`: the revision in use, or null for the one the triage ships with. */
+  judge(query: {
+    post: Post;
+    interest: Interest;
+    skill: Skill | null;
+  }): Promise<Judged>;
 }
 
 export interface Services {
