@@ -183,4 +183,24 @@ describe("recentPosts", () => {
     assert.equal(r1.ok === false && r1.later, false);
     assert.equal(r2.ok === false && r2.later, true);
   });
+
+  it("says plainly when X wants payment, and does not retry", async () => {
+    const { reader } = fakeX([
+      {
+        status: 402,
+        body: {
+          title: "Payment Required",
+          detail: "credits depleted",
+          type: "https://api.x.com/2/problems/credits-depleted",
+        },
+      },
+    ]);
+    assert.deepEqual(await reader.recentPosts(query), {
+      ok: false,
+      reason:
+        "X wants payment: credits depleted. Add credits to the X developer account",
+      later: false,
+      retryAfterSeconds: null,
+    });
+  });
 });

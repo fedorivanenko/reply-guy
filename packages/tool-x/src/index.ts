@@ -53,6 +53,9 @@ interface XPage {
   includes?: { tweets?: XTweet[] };
   meta?: { next_token?: string; result_count?: number };
   errors?: { title?: string; detail?: string }[];
+  /** A problem answer (RFC 7807), as X sends for 402 and other refusals. */
+  title?: string;
+  detail?: string;
 }
 
 type Failed = Extract<XRead<never>, { ok: false }>;
@@ -88,6 +91,14 @@ export function xReader(options: XReaderOptions): XReader {
     }
     if (res.status === 401 || res.status === 403)
       return failed(`X refused the bearer token (${res.status})`, false, null);
+    if (res.status === 402) {
+      const refused = (await res.json().catch(() => null)) as XPage | null;
+      return failed(
+        `X wants payment: ${errorText(refused)}. Add credits to the X developer account`,
+        false,
+        null,
+      );
+    }
     if (res.status >= 500)
       return failed(`X is having trouble (${res.status})`, true, null);
     const body = await res.json().catch(() => null);
@@ -176,7 +187,10 @@ const failed = (
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 const errorText = (body: XPage | null) =>
-  body?.errors?.map((e) => e.detail ?? e.title).join("; ") ?? "no detail";
+  body?.errors?.map((e) => e.detail ?? e.title).join("; ") ??
+  body?.detail ??
+  body?.title ??
+  "no detail";
 
 function globalFetch(): Fetch {
   const f = (globalThis as { fetch?: Fetch }).fetch;
