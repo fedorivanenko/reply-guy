@@ -17,6 +17,7 @@ import {
   createAuth,
   kyselyDatabase,
   SIGN_IN_PATH,
+  safeNext,
   signInPage,
   whoIs,
 } from "@reply-guy/auth";
@@ -27,9 +28,10 @@ import {
 } from "better-auth/plugins";
 import { servicesFor } from "./services.ts";
 
-// reply-guy on Cloudflare: routing and wiring only. Better Auth answers /api/auth/* and the OAuth
-// discovery documents; every other API call asks whoIs() first, then goes to the JSON or MCP surface
-// with a user id. Nothing runs on a timer: every run starts from a request or a queued step, and the
+// reply-guy on Cloudflare: routing and wiring only. The web dashboard is static assets (see
+// wrangler.jsonc). Better Auth answers /api/auth/* and the OAuth discovery documents; every other
+// API call asks whoIs() first (API key, MCP token or the dashboard's session cookie), then goes to
+// the JSON or MCP surface with a user id. Nothing runs on a timer: every run starts from a request or a queued step, and the
 // queue runs steps.
 
 export interface Env {
@@ -92,8 +94,12 @@ export default {
     if (pathname === "/.well-known/oauth-protected-resource")
       return oAuthProtectedResourceMetadata(auth)(request);
     if (request.method === "GET" && pathname === SIGN_IN_PATH) {
+      const next = safeNext(new URL(request.url).searchParams.get("next"));
       return new Response(
-        signInPage({ action: `${AUTH_BASE_PATH}/sign-in/email` }),
+        signInPage({
+          action: `${AUTH_BASE_PATH}/sign-in/email`,
+          ...(next ? { next } : {}),
+        }),
         {
           headers: { "content-type": "text/html; charset=utf-8" },
         },

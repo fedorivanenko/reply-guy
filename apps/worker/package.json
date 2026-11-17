@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "dev": "pnpm --filter @reply-guy/web build && wrangler dev",
+    "deploy": "pnpm --filter @reply-guy/web build && wrangler deploy",
     "db:schema": "node scripts/schema-sql.ts",
     "db:migrate:local": "wrangler d1 migrations apply reply-guy --local",
     "test": "node --test \"test/**/*.test.ts\"",

@@ -5,6 +5,19 @@
   "compatibility_date": "2026-03-17",
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
+  // The web dashboard (apps/web), built to static files. Anything that is not a file is the
+  // dashboard's own page, except the routes below, which always reach the worker.
+  "assets": {
+    "directory": "../web/dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/api/*",
+      "/mcp",
+      "/sign-in",
+      "/health",
+      "/.well-known/*"
+    ]
+  },
   // One database for everything: kbs's event log, facts and steps, every row keyed by space. Create it
   // with `wrangler d1 create reply-guy` and put its id here before the first deploy; local dev works
   // without one. Migrations are generated: `pnpm db:schema` prints kbs's schema.
