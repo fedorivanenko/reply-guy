@@ -1,18 +1,33 @@
 import { kindId, newFact, ref } from "@kbs/core";
-import { interestKind, ME, postKind, verdictKind } from "@reply-guy/facts";
+import {
+  interestKind,
+  ME,
+  postKind,
+  type ReplyKind,
+  verdictKind,
+} from "@reply-guy/facts";
 import { z } from "zod";
-import { define } from "./services.ts";
+import { define, whenXFailed } from "./services.ts";
+
+/** How a verdict names the reply that fits. */
+export const KIND_WHY: Record<ReplyKind, string> = {
+  give_view: "Worth it: give your view.",
+  ask_craft: "Worth it: ask about the craft.",
+  share_story: "Worth it: share your own story.",
+  show_up: "Worth it: show up for it.",
+};
 
 /**
- * Asks the model whether one post is worth replying to, given what you care about. The model scores;
- * the threshold you set decides. Runs again when your interest changes, since it reads it.
+ * Judges whether one post is worth replying to for you, with the triage (Jev): a probability and the
+ * reply that would fit. Your threshold decides what is relevant. Runs again when your interest
+ * changes, since it reads it.
  */
 export const postTriage = define({
   name: "post.triage",
-  version: 1,
+  version: 2,
   label: "Judge a post",
   description:
-    "Scores one post against your interest with a cheap model, and records a verdict: relevant or not, the score, and why.",
+    "Asks the triage whether one post is worth replying to for you, and what kind of reply would fit; records a verdict with the probability.",
   input: z.object({ postId: z.string().min(1) }),
   produces: [kindId(verdictKind)],
   source: ({ postId }) => `verdict|${postId}`,
@@ -26,18 +41,28 @@ export const postTriage = define({
     if (!interest)
       return {
         ok: false,
-        reason: "No interest set yet: call interest.set first",
+        reason: "No interest set yet: call set_interest first",
       };
-
     const judged = await services.triage.judge({ post, interest });
-    const score = Math.min(1, Math.max(0, judged.score));
+    if (!judged.ok) return whenXFailed(judged);
+
+    const score = Math.min(1, Math.max(0, judged.probability));
+    const relevant = score >= interest.threshold;
+    const kind = relevant ? (judged.kind ?? "give_view") : null;
     return {
       ok: true,
       facts: [
         newFact(
           verdictKind,
           post.id,
-          { relevant: score >= interest.threshold, score, why: judged.why },
+          {
+            relevant,
+            score,
+            kind,
+            why: kind ? KIND_WHY[kind] : "Not worth replying to.",
+            skill: judged.skill,
+            answers: judged.answers,
+          },
           now,
         ),
       ],

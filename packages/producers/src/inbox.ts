@@ -20,7 +20,7 @@ import { define } from "./services.ts";
  */
 export const inbox = define({
   name: "inbox",
-  version: 1,
+  version: 2,
   label: "Posts waiting for a reply",
   description: `Lists the posts of the last ${WINDOW_HOURS}h that are relevant and that you have not replied to or skipped, best first.`,
   input: z.object({}),
@@ -66,6 +66,7 @@ export const inbox = define({
         text: post.text,
         createdAt: post.createdAt,
         score: verdict.score,
+        kind: verdict.kind,
         why: verdict.why,
       });
     }

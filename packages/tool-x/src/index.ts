@@ -4,8 +4,9 @@ import type { XPost, XRead, XReader } from "@reply-guy/producers";
 //
 // - findAccount: GET /2/users/by/username/:handle
 // - recentPosts: GET /2/users/:id/tweets, newest first, replies and reposts left out by X itself,
-//   the quoted post's text pulled in through the referenced_tweets expansion, a long post's full
-//   text through note_tweet. Pages until it has `max` posts or X has no more.
+//   the quoted post's text and author pulled in through the referenced_tweets expansions, a long
+//   post's full text through note_tweet, and X's public counts (replies, likes, views). Pages until
+//   it has `max` posts or X has no more.
 //
 // X bills per post returned, so an empty read is free. A 429 is "not now": the run is retried when
 // X's rate-limit window resets (x-rate-limit-reset). A refused token is not retried.
@@ -41,7 +42,13 @@ interface XTweet {
   id: string;
   text: string;
   created_at: string;
+  author_id?: string;
   note_tweet?: { text: string };
+  public_metrics?: {
+    reply_count?: number;
+    like_count?: number;
+    impression_count?: number;
+  };
   referenced_tweets?: {
     type: "quoted" | "replied_to" | "retweeted";
     id: string;
@@ -50,7 +57,7 @@ interface XTweet {
 
 interface XPage {
   data?: XTweet[];
-  includes?: { tweets?: XTweet[] };
+  includes?: { tweets?: XTweet[]; users?: XUser[] };
   meta?: { next_token?: string; result_count?: number };
   errors?: { title?: string; detail?: string }[];
   /** A problem answer (RFC 7807), as X sends for 402 and other refusals. */
@@ -137,8 +144,10 @@ export function xReader(options: XReaderOptions): XReader {
             Math.min(PAGE_MAX, Math.max(PAGE_MIN, max - posts.length)),
           ),
           exclude: "replies,retweets",
-          "tweet.fields": "created_at,referenced_tweets,note_tweet",
-          expansions: "referenced_tweets.id",
+          "tweet.fields":
+            "created_at,referenced_tweets,note_tweet,public_metrics,author_id",
+          expansions: "referenced_tweets.id,referenced_tweets.id.author_id",
+          "user.fields": "username",
           start_time: startTime,
         };
         if (sinceId) params.since_id = sinceId;
@@ -152,7 +161,10 @@ export function xReader(options: XReaderOptions): XReader {
         const quoted = new Map(
           (page.includes?.tweets ?? []).map((t) => [t.id, t]),
         );
-        for (const t of page.data ?? []) posts.push(toPost(t, quoted));
+        const users = new Map(
+          (page.includes?.users ?? []).map((u) => [u.id, u.username]),
+        );
+        for (const t of page.data ?? []) posts.push(toPost(t, quoted, users));
         token = page.meta?.next_token;
       } while (token && posts.length < max);
       return { ok: true, value: posts.slice(0, max) };
@@ -160,7 +172,11 @@ export function xReader(options: XReaderOptions): XReader {
   };
 }
 
-function toPost(t: XTweet, included: Map<string, XTweet>): XPost {
+function toPost(
+  t: XTweet,
+  included: Map<string, XTweet>,
+  users: Map<string, string>,
+): XPost {
   const refs = t.referenced_tweets ?? [];
   const quote = refs.find((r) => r.type === "quoted");
   const reply = refs.find((r) => r.type === "replied_to");
@@ -170,10 +186,21 @@ function toPost(t: XTweet, included: Map<string, XTweet>): XPost {
     id: t.id,
     text: t.note_tweet?.text ?? t.text,
     type: repost ? "repost" : reply ? "reply" : quote ? "quote" : "original",
-    quotedText: quotedTweet
-      ? (quotedTweet.note_tweet?.text ?? quotedTweet.text)
+    quoted: quotedTweet
+      ? {
+          author:
+            (quotedTweet.author_id && users.get(quotedTweet.author_id)) ?? "",
+          text: quotedTweet.note_tweet?.text ?? quotedTweet.text,
+        }
       : null,
     inReplyToId: reply?.id ?? null,
+    metrics: t.public_metrics
+      ? {
+          replies: t.public_metrics.reply_count ?? 0,
+          likes: t.public_metrics.like_count ?? 0,
+          views: t.public_metrics.impression_count ?? null,
+        }
+      : null,
     createdAt: t.created_at,
   };
 }

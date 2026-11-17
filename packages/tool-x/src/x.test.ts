@@ -85,6 +85,11 @@ describe("recentPosts", () => {
               text: "short",
               note_tweet: { text: "the whole long post" },
               created_at: "2026-01-01T03:00:00.000Z",
+              public_metrics: {
+                reply_count: 2,
+                like_count: 5,
+                impression_count: 300,
+              },
             },
             {
               id: "102",
@@ -94,7 +99,15 @@ describe("recentPosts", () => {
             },
           ],
           includes: {
-            tweets: [{ id: "9", text: "the quoted one", created_at: "x" }],
+            tweets: [
+              {
+                id: "9",
+                text: "the quoted one",
+                created_at: "x",
+                author_id: "7",
+              },
+            ],
+            users: [{ id: "7", username: "bob" }],
           },
           meta: { result_count: 2 },
         },
@@ -105,8 +118,10 @@ describe("recentPosts", () => {
     assert.deepEqual(calls[0]?.params, {
       max_results: "100",
       exclude: "replies,retweets",
-      "tweet.fields": "created_at,referenced_tweets,note_tweet",
-      expansions: "referenced_tweets.id",
+      "tweet.fields":
+        "created_at,referenced_tweets,note_tweet,public_metrics,author_id",
+      expansions: "referenced_tweets.id,referenced_tweets.id.author_id",
+      "user.fields": "username",
       start_time: "2026-01-01T00:00:00.000Z",
     });
     assert.deepEqual(read, {
@@ -116,16 +131,18 @@ describe("recentPosts", () => {
           id: "103",
           text: "the whole long post",
           type: "original",
-          quotedText: null,
+          quoted: null,
           inReplyToId: null,
+          metrics: { replies: 2, likes: 5, views: 300 },
           createdAt: "2026-01-01T03:00:00.000Z",
         },
         {
           id: "102",
           text: "look at this",
           type: "quote",
-          quotedText: "the quoted one",
+          quoted: { author: "bob", text: "the quoted one" },
           inReplyToId: null,
+          metrics: null,
           createdAt: "2026-01-01T02:00:00.000Z",
         },
       ],

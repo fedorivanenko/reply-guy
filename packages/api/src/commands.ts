@@ -96,9 +96,14 @@ export const unwatch = command({
 export const setInterest = command({
   name: "set_interest",
   description:
-    "Say what makes a post worth replying to: topics you reply about, topics to skip, and how sure the judgement must be (0 to 1, default 0.6). Open posts are judged again.",
+    "Say who you are and what makes a post worth replying to: a line about you (what you build, your field), topics you reply about, topics to skip, and how sure the judgement must be (0 to 1, default 0.6). Without topics, anything that is not noise is considered. Open posts are judged again.",
   props: z.object({
-    topics: z.array(z.string().min(1)).min(1),
+    me: z
+      .string()
+      .max(500)
+      .optional()
+      .describe("Who you are and what you build, in a line or two"),
+    topics: z.array(z.string().min(1)).optional(),
     skip: z.array(z.string().min(1)).optional(),
     threshold: z.number().min(0).max(1).optional(),
   }),
@@ -112,7 +117,7 @@ export const setInterest = command({
   summarize: (r) => {
     const i = r.interest as Interest | undefined;
     return i
-      ? `Interest set: ${i.topics.join(", ")}${i.skip.length ? `; skipping ${i.skip.join(", ")}` : ""}; threshold ${i.threshold}.`
+      ? `Interest set${i.me ? ` for "${i.me}"` : ""}: ${i.topics.length ? i.topics.join(", ") : "any topic"}${i.skip.length ? `; skipping ${i.skip.join(", ")}` : ""}; threshold ${i.threshold}.`
       : "Interest could not be set.";
   },
 });
@@ -120,7 +125,7 @@ export const setInterest = command({
 export const inbox = command({
   name: "inbox",
   description:
-    "List the posts worth replying to, best first: who wrote them, the text, a link, the score and why. Also says how many new posts are still being judged.",
+    "List the posts worth replying to, best first: who wrote them, the text, a link, how likely they are worth it, and the kind of reply that fits (give your view, ask about the craft, share your story, show up). Also says how many new posts are still being judged.",
   props: z.object({}),
   run: async (ctx) => {
     const value = await currentValue<Inbox>(ctx, "inbox", ME);
@@ -300,7 +305,7 @@ export const status = command({
         ? `Watching ${watching.length}:\n${lines.join("\n")}`
         : "Watching nobody yet.",
       interest
-        ? `Interest: ${interest.topics.join(", ")} (threshold ${interest.threshold}).`
+        ? `Interest: ${interest.topics.length ? interest.topics.join(", ") : "any topic"} (threshold ${interest.threshold}).`
         : "No interest set yet.",
     ].join("\n");
   },

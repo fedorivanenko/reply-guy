@@ -137,6 +137,15 @@ input {
   color: inherit;
   min-width: 0;
 }
+textarea {
+  font: inherit;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: inherit;
+  resize: vertical;
+}
 input[type="range"] {
   padding: 0;
   accent-color: var(--accent);

@@ -29,7 +29,7 @@ export function newerId(a: string | null, b: string | null): string | null {
  */
 export const timelineRead = define({
   name: "x.timeline.read",
-  version: 1,
+  version: 2,
   label: "Read an account's new posts",
   description: `Reads a watched account's posts since the last read, and records its timeline and each post of the last ${WINDOW_HOURS}h since the watch began (reposts left out).`,
   input: z.object({ accountId: z.string().min(1) }),
@@ -76,7 +76,12 @@ export const timelineRead = define({
         url: `https://x.com/${watch.handle}/status/${p.id}`,
         text: p.text,
         type: p.type,
-        quotedText: p.quotedText,
+        quoted: p.quoted && {
+          author: p.quoted.author,
+          ownPost: p.quoted.author.toLowerCase() === watch.handle.toLowerCase(),
+          text: p.quoted.text,
+        },
+        metrics: p.metrics,
         inReplyToId: p.inReplyToId,
         createdAt: p.createdAt,
       });

@@ -1,40 +1,141 @@
-import type { Triage } from "@reply-guy/producers";
+import { REPLY_KINDS, type ReplyKind } from "@reply-guy/facts";
+import type { Judged, Triage } from "@reply-guy/producers";
+import {
+  DECISION_MODEL,
+  KIND,
+  KIND_CHOICES,
+  SKILL_ID,
+  WORTH_REPLYING,
+} from "./skill.ts";
 
-// The Triage port, v0: a keyword stand-in, no model. A post (with the text it quotes) that names one
-// of your topics and none of your skip terms scores 0.9; anything else 0.1. Terms match whole words,
-// in any case. The real triage (a model through the AI SDK on Workers AI) replaces this later.
+// The Triage port on TypeSafe's Jev, through Vercel AI Gateway's Decisions API: one call per post,
+// two closed questions (is it worth replying to: a probability; what kind of reply: a choice). The
+// questions are the skill (skill.ts); the post goes as one JSON object. The raw answers come back
+// with the judgement, so the cut-off can be re-tuned later without asking again.
 
-export const HIT = 0.9;
-export const MISS = 0.1;
+export { DECISION_MODEL, SKILL_ID } from "./skill.ts";
 
-/** Whether a term appears in text as a whole word or phrase, in any case. */
-export function mentions(text: string, term: string): boolean {
-  const t = term.trim();
-  if (t.length === 0) return false;
-  const escaped = t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(
-    `(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`,
-    "iu",
-  ).test(text);
+/** The part of fetch this uses, so it runs anywhere fetch does and tests pass a fake. */
+export type Fetch = (
+  url: string,
+  init: { method: "POST"; headers: Record<string, string>; body: string },
+) => Promise<{
+  status: number;
+  headers: { get(name: string): string | null };
+  json(): Promise<unknown>;
+  text(): Promise<string>;
+}>;
+
+export interface JevTriageOptions {
+  apiKey: string;
+  fetch?: Fetch;
+  url?: string;
 }
 
-export const keywordTriage: Triage = {
-  async judge({ post, interest }) {
-    const text = [post.text, post.quotedText ?? ""].join("\n");
-    const skipped = interest.skip.filter((s) => mentions(text, s));
-    const topics = interest.topics.filter((t) => mentions(text, t));
-    if (skipped.length > 0)
-      return {
-        score: MISS,
-        why: `Mentions ${skipped.join(", ")}, which you skip.`,
-        cost: null,
+const GATEWAY = "https://ai-gateway.vercel.sh/v1/decisions";
+
+interface RawAnswer {
+  name?: string;
+  probability?: unknown;
+  choice?: unknown;
+  confidence?: unknown;
+}
+
+const num = (x: unknown) =>
+  typeof x === "number" && Number.isFinite(x) ? x : null;
+const failed = (
+  reason: string,
+  later: boolean,
+  retryAfterSeconds: number | null = null,
+): Judged => ({ ok: false, reason, later, retryAfterSeconds });
+
+export function jevTriage(options: JevTriageOptions): Triage {
+  const fetchFn = options.fetch ?? globalFetch();
+  const questions = [
+    {
+      type: "predicate",
+      name: "worth_replying",
+      instructions: WORTH_REPLYING,
+    },
+    { type: "choice", name: "kind", instructions: KIND, choices: KIND_CHOICES },
+  ];
+
+  return {
+    async judge({ post, interest }) {
+      const input = {
+        me: interest.me,
+        topics: interest.topics,
+        skip: interest.skip,
+        author: { handle: post.handle },
+        post: { type: post.type, text: post.text },
+        quoted: post.quoted,
+        metrics: post.metrics,
       };
-    if (topics.length > 0)
+      let res: Awaited<ReturnType<Fetch>>;
+      try {
+        res = await fetchFn(options.url ?? GATEWAY, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${options.apiKey}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            model: DECISION_MODEL,
+            input: JSON.stringify(input),
+            questions,
+          }),
+        });
+      } catch (e) {
+        return failed(
+          `AI Gateway could not be reached: ${e instanceof Error ? e.message : String(e)}`,
+          true,
+        );
+      }
+      if (res.status !== 200) {
+        const detail = (await res.text().catch(() => "")).slice(0, 300);
+        const retry = Number(res.headers.get("retry-after"));
+        // A bad request, a refused key or no credits: asking again will not help.
+        const later = ![400, 401, 402, 403].includes(res.status);
+        return failed(
+          `AI Gateway answered ${res.status}${detail ? `: ${detail}` : ""}`,
+          later,
+          later && Number.isFinite(retry) && retry > 0 ? retry : null,
+        );
+      }
+      const body = (await res.json().catch(() => null)) as {
+        answers?: RawAnswer[];
+        provider_metadata?: { gateway?: { cost?: unknown } };
+      } | null;
+      const answers = body?.answers ?? [];
+      const worth = answers.find((a) => a.name === "worth_replying");
+      const kind = answers.find((a) => a.name === "kind");
+      const probability = num(worth?.probability);
+      if (probability === null)
+        return failed("Jev gave no answer to worth_replying", true);
+      const chosen =
+        typeof kind?.choice === "string" &&
+        (REPLY_KINDS as readonly string[]).includes(kind.choice)
+          ? (kind.choice as ReplyKind)
+          : null;
       return {
-        score: HIT,
-        why: `Mentions ${topics.join(", ")}.`,
-        cost: null,
+        ok: true,
+        probability,
+        kind: chosen,
+        skill: SKILL_ID,
+        answers,
+        cost: num(Number(body?.provider_metadata?.gateway?.cost)),
       };
-    return { score: MISS, why: "Mentions none of your topics.", cost: null };
-  },
-};
+    },
+  };
+}
+
+/** A triage that cannot judge, and says why: what runs when no AI Gateway key is set. */
+export const unconfiguredTriage = (reason: string): Triage => ({
+  judge: async () => failed(reason, false),
+});
+
+function globalFetch(): Fetch {
+  const f = (globalThis as { fetch?: Fetch }).fetch;
+  if (!f) throw new Error("No fetch here: pass one to jevTriage");
+  return f.bind(globalThis) as Fetch;
+}

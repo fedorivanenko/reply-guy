@@ -33,8 +33,11 @@ function world() {
         judged.push(post.id);
         const hit = interest.topics.some((t) => post.text.includes(t));
         return {
-          score: hit ? 0.9 : 0.1,
-          why: hit ? "on topic" : "off topic",
+          ok: true,
+          probability: hit ? 0.9 : 0.1,
+          kind: hit ? "give_view" : null,
+          skill: "test-skill",
+          answers: null,
           cost: null,
         };
       },
@@ -44,7 +47,8 @@ function world() {
     id,
     text,
     type: "original",
-    quotedText: null,
+    quoted: null,
+    metrics: null,
     inReplyToId: null,
     createdAt: at,
   });

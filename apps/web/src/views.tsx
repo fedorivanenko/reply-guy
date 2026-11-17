@@ -222,6 +222,7 @@ export function InterestView() {
   const i = status.data.interest;
   return (
     <InterestForm
+      me={i?.me ?? ""}
       topics={i?.topics.join(", ") ?? ""}
       skip={i?.skip.join(", ") ?? ""}
       threshold={i?.threshold ?? 0.6}
@@ -230,22 +231,30 @@ export function InterestView() {
 }
 
 function InterestForm(props: {
+  me: string;
   topics: string;
   skip: string;
   threshold: number;
 }) {
   const save = useCommand<{
+    me: string;
     topics: string[];
     skip: string[];
     threshold: number;
   }>("set_interest");
+  const [me, setMe] = useState(props.me);
   const [topics, setTopics] = useState(props.topics);
   const [skip, setSkip] = useState(props.skip);
   const [threshold, setThreshold] = useState(props.threshold);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    save.mutate({ topics: list(topics), skip: list(skip), threshold });
+    save.mutate({
+      me: me.trim(),
+      topics: list(topics),
+      skip: list(skip),
+      threshold,
+    });
   };
 
   return (
@@ -255,8 +264,20 @@ function InterestForm(props: {
         What makes a post worth replying to. Saving judges open posts again.
       </p>
       <form className="stack" onSubmit={submit}>
+        <label htmlFor="me">
+          About you: what you build, your field (the triage judges posts for
+          this)
+        </label>
+        <textarea
+          id="me"
+          rows={3}
+          maxLength={500}
+          value={me}
+          onChange={(e) => setMe(e.target.value)}
+          placeholder="I build developer tools and AI agents."
+        />
         <label htmlFor="topics">
-          Topics you reply about, separated by commas
+          Topics you reply about, separated by commas (optional)
         </label>
         <input
           id="topics"
@@ -285,10 +306,7 @@ function InterestForm(props: {
         />
         <Problem error={save.error} />
         <div>
-          <button
-            type="submit"
-            disabled={save.isPending || list(topics).length === 0}
-          >
+          <button type="submit" disabled={save.isPending}>
             {save.isPending ? "Saving…" : "Save"}
           </button>
           {save.isSuccess && !save.isPending && (

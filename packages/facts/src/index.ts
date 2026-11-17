@@ -33,12 +33,15 @@ export const watchKind = defineKind({
 /** What makes a post worth replying to for you, from props. Keyed ME. */
 export const interestKind = defineKind({
   name: "interest",
-  version: 1,
+  version: 2,
   label: "What makes a post worth replying to",
   value: z.object({
-    topics: z.array(z.string().min(1)).min(1),
+    /** Who you are and what you build, in a line or two: what triage judges posts for. */
+    me: z.string(),
+    /** What you reply about; optional: anything that is not noise is worth considering. */
+    topics: z.array(z.string().min(1)),
     skip: z.array(z.string().min(1)),
-    /** The score a post needs to be pending, 0 to 1. */
+    /** The probability a post needs to be pending, 0 to 1. */
     threshold: z.number().min(0).max(1),
   }),
   freshness: "never",
@@ -60,7 +63,7 @@ const postType = z.enum(["original", "reply", "quote"]);
 /** One post, as X gave it. Keyed by post id. */
 export const postKind = defineKind({
   name: "post",
-  version: 1,
+  version: 2,
   label: "A post from a watched account",
   value: z.object({
     id: z.string().min(1),
@@ -69,9 +72,19 @@ export const postKind = defineKind({
     url: z.string().url(),
     text: z.string(),
     type: postType,
-    /** The quoted post's text, for a quote. */
-    quotedText: z.string().nullable(),
+    /** The post it quotes, for a quote; `ownPost` when the author quotes themselves. */
+    quoted: z
+      .object({ author: z.string(), ownPost: z.boolean(), text: z.string() })
+      .nullable(),
     inReplyToId: z.string().nullable(),
+    /** As X counted them when the post was read; null when X gave none. */
+    metrics: z
+      .object({
+        replies: z.number().int().min(0),
+        likes: z.number().int().min(0),
+        views: z.number().int().min(0).nullable(),
+      })
+      .nullable(),
     createdAt: isoDate,
   }),
   freshness: "never",
@@ -97,19 +110,35 @@ export const timelineKind = defineKind({
   digest: (v) => digestOf(v.posts.map((p) => p.id)),
 });
 
-/** Whether a post is worth replying to for you, and why. Keyed by post id. */
+/** The kind of reply that would fit a post. */
+export const REPLY_KINDS = [
+  "give_view",
+  "ask_craft",
+  "share_story",
+  "show_up",
+] as const;
+export const replyKind = z.enum(REPLY_KINDS);
+export type ReplyKind = z.output<typeof replyKind>;
+
+/** Whether a post is worth replying to for you, and what kind of reply. Keyed by post id. */
 export const verdictKind = defineKind({
   name: "verdict",
-  version: 1,
+  version: 2,
   label: "Whether a post is worth replying to",
   value: z.object({
     relevant: z.boolean(),
+    /** How likely the post is worth replying to, 0 to 1: the triage's probability. */
     score: z.number().min(0).max(1),
+    /** The reply that would fit; null when the post is not relevant. */
+    kind: replyKind.nullable(),
     why: z.string(),
+    /** Which skill judged it, and its raw answers: kept to re-tune the cut-off without asking again. */
+    skill: z.string(),
+    answers: z.unknown(),
   }),
   freshness: "never",
-  // A re-worded reason or a nudged score does not change the inbox; the decision and its rank do.
-  digest: (v) => digestOf([v.relevant, Math.round(v.score * 20)]),
+  // A nudged score does not change the inbox; the decision, its rank and the kind do.
+  digest: (v) => digestOf([v.relevant, Math.round(v.score * 20), v.kind]),
 });
 
 const pendingPost = z.object({
@@ -119,6 +148,7 @@ const pendingPost = z.object({
   text: z.string(),
   createdAt: isoDate,
   score: z.number().min(0).max(1),
+  kind: replyKind.nullable(),
   why: z.string(),
 });
 export type PendingPost = z.output<typeof pendingPost>;
@@ -126,11 +156,12 @@ export type PendingPost = z.output<typeof pendingPost>;
 /** The posts waiting for you, best first. Keyed ME. */
 export const inboxKind = defineKind({
   name: "inbox",
-  version: 1,
+  version: 2,
   label: "Posts waiting for a reply",
   value: z.object({ pending: z.array(pendingPost) }),
   freshness: "never",
-  digest: (v) => digestOf(v.pending.map((p) => [p.postId, p.score, p.why])),
+  digest: (v) =>
+    digestOf(v.pending.map((p) => [p.postId, p.score, p.kind, p.why])),
 });
 
 export type Watch = z.output<typeof watchKind.value>;

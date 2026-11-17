@@ -46,6 +46,8 @@ function fakeServices(
     account?: XRead<{ accountId: string; handle: string } | null>;
     posts?: XRead<XPost[]>;
     score?: number;
+    kind?: "give_view" | "ask_craft" | "share_story" | "show_up" | null;
+    failed?: string;
   } = {},
 ): { services: Services; calls: Calls } {
   const calls: Calls = { recentPosts: [], judge: [] };
@@ -70,9 +72,19 @@ function fakeServices(
       triage: {
         judge: async ({ post }) => {
           calls.judge.push(post.id);
+          if (opts.failed)
+            return {
+              ok: false,
+              reason: opts.failed,
+              later: false,
+              retryAfterSeconds: null,
+            };
           return {
-            score: opts.score ?? 0.9,
-            why: "asks about evals",
+            ok: true,
+            probability: opts.score ?? 0.9,
+            kind: opts.kind === undefined ? "ask_craft" : opts.kind,
+            skill: "test-skill",
+            answers: { raw: true },
             cost: 0.0001,
           };
         },
@@ -96,8 +108,9 @@ const xPost = (id: string, h: number, over: Partial<XPost> = {}): XPost => ({
   id,
   text: `post ${id}`,
   type: "original",
-  quotedText: null,
+  quoted: null,
   inReplyToId: null,
+  metrics: { replies: 1, likes: 2, views: 30 },
   createdAt: hoursAgo(h),
   ...over,
 });
@@ -109,12 +122,18 @@ const post = (id: string, h: number): Post => ({
   url: `https://x.com/alice/status/${id}`,
   text: `post ${id}`,
   type: "original",
-  quotedText: null,
+  quoted: null,
   inReplyToId: null,
+  metrics: { replies: 1, likes: 2, views: 30 },
   createdAt: hoursAgo(h),
 });
 
-const interest: Interest = { topics: ["evals"], skip: [], threshold: 0.6 };
+const interest: Interest = {
+  me: "",
+  topics: ["evals"],
+  skip: [],
+  threshold: 0.6,
+};
 
 const valuesOf = (
   result: Awaited<ReturnType<typeof runProducer>>,
@@ -281,6 +300,43 @@ describe("x.timeline.read", () => {
     );
   });
 
+  it("keeps the quoted post, marks a self-quote, and keeps X's counts", async () => {
+    const { services } = fakeServices({
+      posts: {
+        ok: true,
+        value: [
+          xPost("102", 1, {
+            type: "quote",
+            quoted: { author: "Alice", text: "my earlier post" },
+            metrics: { replies: 3, likes: 9, views: null },
+          }),
+          xPost("101", 2, {
+            type: "quote",
+            quoted: { author: "bob", text: "someone else" },
+          }),
+        ],
+      },
+    });
+    const result = await runProducer(timelineRead, {
+      input: { accountId: "42" },
+      kinds: KINDS,
+      services,
+      facts: [factIn(watchKind, "42", watch())],
+    });
+    const posts = valuesOf(result, postKind) as Post[];
+    assert.deepEqual(
+      posts.map((p) => [p.id, p.quoted, p.metrics?.views]),
+      [
+        [
+          "102",
+          { author: "Alice", ownPost: true, text: "my earlier post" },
+          null,
+        ],
+        ["101", { author: "bob", ownPost: false, text: "someone else" }, 30],
+      ],
+    );
+  });
+
   it("next read: asks only after the cursor, keeps earlier posts, drops what left the window", async () => {
     const { services, calls } = fakeServices({
       posts: { ok: true, value: [xPost("104", 0.5)] },
@@ -329,7 +385,7 @@ describe("post.triage", () => {
     factIn(interestKind, ME, interest),
   ];
 
-  it("is relevant when the score reaches your threshold", async () => {
+  it("is relevant when the probability reaches your threshold, with the kind of reply", async () => {
     const result = await runProducer(postTriage, {
       input: { postId: "102" },
       kinds: KINDS,
@@ -337,12 +393,19 @@ describe("post.triage", () => {
       services: fakeServices({ score: 0.6 }).services,
     });
     assert.deepEqual(valuesOf(result, verdictKind), [
-      { relevant: true, score: 0.6, why: "asks about evals" },
+      {
+        relevant: true,
+        score: 0.6,
+        kind: "ask_craft",
+        why: "Worth it: ask about the craft.",
+        skill: "test-skill",
+        answers: { raw: true },
+      },
     ]);
     assert.equal(result.ok === true && result.cost, 0.0001);
   });
 
-  it("is not relevant below it, and clamps a wild score", async () => {
+  it("is not relevant below it, drops the kind, and clamps a wild probability", async () => {
     const low = await runProducer(postTriage, {
       input: { postId: "102" },
       kinds: KINDS,
@@ -350,8 +413,25 @@ describe("post.triage", () => {
       services: fakeServices({ score: -3 }).services,
     });
     assert.deepEqual(valuesOf(low, verdictKind), [
-      { relevant: false, score: 0, why: "asks about evals" },
+      {
+        relevant: false,
+        score: 0,
+        kind: null,
+        why: "Not worth replying to.",
+        skill: "test-skill",
+        answers: { raw: true },
+      },
     ]);
+  });
+
+  it("says why when the triage cannot judge, and does not retry a refusal", async () => {
+    const result = await runProducer(postTriage, {
+      input: { postId: "102" },
+      kinds: KINDS,
+      facts,
+      services: fakeServices({ failed: "No AI Gateway key" }).services,
+    });
+    assert.deepEqual(result, { ok: false, reason: "No AI Gateway key" });
   });
 
   it("does not call the model before you set an interest", async () => {
@@ -372,7 +452,10 @@ describe("inbox", () => {
   const verdict = (relevant: boolean, score: number): Verdict => ({
     relevant,
     score,
+    kind: relevant ? "give_view" : null,
     why: `why ${score}`,
+    skill: "test-skill",
+    answers: null,
   });
 
   it("asks for a timeline per watch and a verdict per open post", async () => {

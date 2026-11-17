@@ -59,12 +59,13 @@ export const watchSet = define({
 /** Says what makes a post worth replying to. */
 export const interestSet = define({
   name: "interest.set",
-  version: 1,
+  version: 2,
   label: "Say what is worth replying to",
   description:
-    'Sets the topics you reply about, what to skip, and how sure the model must be. Takes {"topics": ["…"], "skip"?: ["…"], "threshold"?: 0.6}.',
+    'Sets who you are, the topics you reply about, what to skip, and how sure triage must be. Takes {"me"?: "who you are", "topics"?: ["…"], "skip"?: ["…"], "threshold"?: 0.6}.',
   input: z.object({
-    topics: z.array(z.string().trim().min(1)).min(1),
+    me: z.string().trim().max(500).default(""),
+    topics: z.array(z.string().trim().min(1)).default([]),
     skip: z.array(z.string().trim().min(1)).default([]),
     threshold: z.number().min(0).max(1).default(0.6),
   }),

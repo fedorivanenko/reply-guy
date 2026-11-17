@@ -1,26 +1,34 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { timelineKind, verdictKind } from "./index.ts";
+import { timelineKind, type Verdict, verdictKind } from "./index.ts";
 
 describe("digests", () => {
-  it("a verdict re-worded or nudged is the same verdict", () => {
-    const a = verdictKind.digest({
-      relevant: true,
-      score: 0.81,
-      why: "asks about evals",
-    });
-    const b = verdictKind.digest({
-      relevant: true,
-      score: 0.8,
-      why: "a question on evaluation",
-    });
-    assert.equal(a, b);
+  const verdict = (o: Partial<Verdict>): Verdict => ({
+    relevant: true,
+    score: 0.8,
+    kind: "give_view",
+    why: "",
+    skill: "post.triage@2/rev3",
+    answers: null,
+    ...o,
   });
 
-  it("a verdict that flips is a change", () => {
-    const a = verdictKind.digest({ relevant: true, score: 0.8, why: "" });
-    const b = verdictKind.digest({ relevant: false, score: 0.8, why: "" });
-    assert.notEqual(a, b);
+  it("a verdict re-worded, nudged or re-answered is the same verdict", () => {
+    assert.equal(
+      verdictKind.digest(verdict({ score: 0.81, why: "a", answers: { p: 1 } })),
+      verdictKind.digest(verdict({ score: 0.8, why: "b", answers: { p: 2 } })),
+    );
+  });
+
+  it("a verdict that flips, or changes its kind, is a change", () => {
+    assert.notEqual(
+      verdictKind.digest(verdict({})),
+      verdictKind.digest(verdict({ relevant: false, kind: null })),
+    );
+    assert.notEqual(
+      verdictKind.digest(verdict({})),
+      verdictKind.digest(verdict({ kind: "ask_craft" })),
+    );
   });
 
   it("a timeline is the same when its posts are, whatever the cursor", () => {

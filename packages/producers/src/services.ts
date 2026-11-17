@@ -1,5 +1,5 @@
 import { defineProducer, type Produced, type Producer } from "@kbs/core";
-import type { Interest, Post } from "@reply-guy/facts";
+import type { Interest, Post, ReplyKind } from "@reply-guy/facts";
 import type { z } from "zod";
 
 // What producers may use of the outside world, as ports. tool-x and tool-model implement them; tests
@@ -19,8 +19,11 @@ export interface XPost {
   id: string;
   text: string;
   type: "original" | "reply" | "quote" | "repost";
-  quotedText: string | null;
+  /** The post it quotes: its author's handle and its text. */
+  quoted: { author: string; text: string } | null;
   inReplyToId: string | null;
+  /** X's public counts when read; views may be missing. */
+  metrics: { replies: number; likes: number; views: number | null } | null;
   createdAt: string;
 }
 
@@ -38,12 +41,30 @@ export interface XReader {
   }): Promise<XRead<XPost[]>>;
 }
 
-/** The model's judgement of one post against what you care about. */
+/** The triage's judgement of one post: how likely it is worth replying to, and the reply that fits. */
+export type Judged =
+  | {
+      ok: true;
+      /** 0..1: how likely the post is worth replying to. */
+      probability: number;
+      /** The reply that would fit best; null when it named none. */
+      kind: ReplyKind | null;
+      /** Which skill judged it ("post.triage@2/rev3"). */
+      skill: string;
+      /** The raw answers, kept to re-tune the cut-off without asking again. */
+      answers: unknown;
+      cost: number | null;
+    }
+  | {
+      ok: false;
+      reason: string;
+      later: boolean;
+      retryAfterSeconds: number | null;
+    };
+
+/** Judges one post for you. tool-model implements it on Jev; tests pass fakes. */
 export interface Triage {
-  judge(query: {
-    post: Post;
-    interest: Interest;
-  }): Promise<{ score: number; why: string; cost: number | null }>;
+  judge(query: { post: Post; interest: Interest }): Promise<Judged>;
 }
 
 export interface Services {
@@ -59,7 +80,7 @@ export const define = <Schema extends z.ZodType>(
 ): Producer<z.output<Schema>, Services> =>
   defineProducer<Schema, Services>(producer);
 
-/** What a run returns when an X read failed: try later when X said "not now", else give up. */
+/** What a run returns when a read from outside (X, the triage) failed: try later when told "not now", else give up. */
 export const whenXFailed = (
   read: Extract<XRead<unknown>, { ok: false }>,
 ): Produced =>

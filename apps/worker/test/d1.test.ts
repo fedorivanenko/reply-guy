@@ -43,7 +43,8 @@ const services: Services = {
           id: "101",
           text: "my take on evals",
           type: "original",
-          quotedText: null,
+          quoted: null,
+          metrics: null,
           inReplyToId: null,
           createdAt: at(30),
         },
@@ -51,7 +52,8 @@ const services: Services = {
           id: "102",
           text: "lunch",
           type: "original",
-          quotedText: null,
+          quoted: null,
+          metrics: null,
           inReplyToId: null,
           createdAt: at(20),
         },
@@ -59,11 +61,17 @@ const services: Services = {
     }),
   },
   triage: {
-    judge: async ({ post, interest }) => ({
-      score: interest.topics.some((t) => post.text.includes(t)) ? 0.9 : 0.1,
-      why: "test",
-      cost: null,
-    }),
+    judge: async ({ post, interest }) => {
+      const hit = interest.topics.some((t) => post.text.includes(t));
+      return {
+        ok: true,
+        probability: hit ? 0.9 : 0.1,
+        kind: hit ? "give_view" : null,
+        skill: "test-skill",
+        answers: null,
+        cost: null,
+      };
+    },
   },
 };
 

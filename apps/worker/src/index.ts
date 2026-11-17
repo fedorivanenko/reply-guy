@@ -40,6 +40,8 @@ export interface Env {
   BETTER_AUTH_SECRET: string;
   /** X's app-only bearer token; without it, reads from X fail and say so. */
   X_BEARER_TOKEN?: string;
+  /** Vercel AI Gateway, for Jev's triage; without it, judging fails and says so. */
+  AI_GATEWAY_API_KEY?: string;
 }
 
 function engineFor(env: Env) {
