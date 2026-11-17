@@ -1,6 +1,7 @@
 import { type FormEvent, useState } from "react";
-import { CommandError } from "./api.ts";
+import { CommandError, type Pending } from "./api.ts";
 import { ago, useCommand, useInbox, useStatus } from "./data.ts";
+import { type InboxItem, InboxList, type Tab } from "./inbox/Inbox.tsx";
 
 // The four views: what is worth replying to, who you watch, what you care about, what ran.
 
@@ -30,6 +31,30 @@ function PullButton({ handle, label }: { handle?: string; label: string }) {
   );
 }
 
+/** An inbox entry, drawn as X draws it. Author, media and counts show when the post carries them. */
+function toItem(p: Pending, tab: Tab): InboxItem {
+  return {
+    post: {
+      id: p.postId,
+      author: p.author ?? {
+        name: null,
+        username: p.handle,
+        avatar: null,
+        verified: false,
+      },
+      createdAt: p.createdAt,
+      text: p.text,
+      entities: p.entities ?? {},
+      media: p.media ?? [],
+      metrics: p.metrics ?? null,
+      ...(p.quoted ? { quoted: p.quoted } : {}),
+    },
+    p: p.score,
+    kind: p.kind,
+    tab,
+  };
+}
+
 export function InboxView() {
   const inbox = useInbox();
   const status = useStatus();
@@ -37,75 +62,47 @@ export function InboxView() {
     "mark",
   );
   const watching = status.data?.watching.length ?? 0;
-  const posts = inbox.data?.pending ?? [];
+  const d = inbox.data;
+  const items = [
+    ...(d?.pending ?? []).map((p) => toItem(p, "reply")),
+    ...(d?.maybe ?? []).map((p) => toItem(p, "maybe")),
+    ...(d?.filtered ?? []).map((p) => toItem(p, "filtered")),
+  ];
+  const toReply = d?.pending.length ?? 0;
 
   return (
     <section>
       <header className="row">
-        <h1>Inbox</h1>
+        <div>
+          <h1>Inbox</h1>
+          <p className="note">
+            <b>{toReply}</b> to reply
+            {d && d.judging > 0 ? ` · judging ${d.judging} new` : ""}
+            {status.data?.interest
+              ? ` · at your threshold ${status.data.interest.threshold.toFixed(2)}`
+              : ""}
+          </p>
+        </div>
         {watching > 0 && <PullButton label="Pull new posts" />}
       </header>
       <Problem error={inbox.error ?? mark.error} />
-      {inbox.data && inbox.data.judging > 0 && (
-        <p className="note">Judging {inbox.data.judging} new posts…</p>
-      )}
-      {inbox.isSuccess && posts.length === 0 && (
+      {inbox.isSuccess && items.length === 0 && (
         <p className="empty">
           {watching === 0
             ? "You watch nobody yet. Add accounts under Accounts, then pull."
             : "Nothing to reply to. Pull to read what is new."}
         </p>
       )}
-      <ul className="posts">
-        {posts.map((p) => (
-          <li key={p.postId} className="post">
-            <div className="meta">
-              <a
-                href={`https://x.com/${p.handle}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                @{p.handle}
-              </a>
-              <span>{ago(p.createdAt)}</span>
-              <span className="score" title="How sure the judgement is">
-                {p.score.toFixed(2)}
-              </span>
-            </div>
-            <p className="text">{p.text}</p>
-            <p className="why">{p.why}</p>
-            <div className="actions">
-              <a
-                className="button"
-                href={p.url}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Open on X
-              </a>
-              <button
-                type="button"
-                disabled={mark.isPending}
-                onClick={() =>
-                  mark.mutate({ postId: p.postId, action: "replied" })
-                }
-              >
-                Replied
-              </button>
-              <button
-                type="button"
-                className="secondary"
-                disabled={mark.isPending}
-                onClick={() =>
-                  mark.mutate({ postId: p.postId, action: "skipped" })
-                }
-              >
-                Skip
-              </button>
-            </div>
-          </li>
-        ))}
-      </ul>
+      {items.length > 0 && (
+        <InboxList
+          items={items}
+          actions={{
+            busy: mark.isPending,
+            replied: (postId) => mark.mutate({ postId, action: "replied" }),
+            skipped: (postId) => mark.mutate({ postId, action: "skipped" }),
+          }}
+        />
+      )}
     </section>
   );
 }

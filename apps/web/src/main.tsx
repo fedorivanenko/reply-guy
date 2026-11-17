@@ -6,6 +6,7 @@ import {
   Link,
   Outlet,
   RouterProvider,
+  redirect,
 } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -21,9 +22,7 @@ function Layout() {
     <div className="app">
       <nav>
         <span className="brand">reply-guy</span>
-        <Link to="/" activeOptions={{ exact: true }}>
-          Inbox
-        </Link>
+        <Link to="/inbox">Inbox</Link>
         <Link to="/accounts">Accounts</Link>
         <Link to="/interest">Interest</Link>
         <Link to="/jobs">Jobs</Link>
@@ -40,7 +39,19 @@ function Layout() {
 
 const root = createRootRoute({ component: Layout });
 const routeTree = root.addChildren([
-  createRoute({ getParentRoute: () => root, path: "/", component: InboxView }),
+  // The inbox is the home: / goes there.
+  createRoute({
+    getParentRoute: () => root,
+    path: "/",
+    beforeLoad: () => {
+      throw redirect({ to: "/inbox", replace: true });
+    },
+  }),
+  createRoute({
+    getParentRoute: () => root,
+    path: "/inbox",
+    component: InboxView,
+  }),
   createRoute({
     getParentRoute: () => root,
     path: "/accounts",
