@@ -29,6 +29,8 @@ function world() {
       }),
     },
     triage: {
+      fingerprint: ({ post, interest }) =>
+        `${post.id}|${post.text}|${interest.me}|${interest.topics.join(",")}`,
       judge: async ({ post, interest }) => {
         judged.push(post.id);
         const hit = interest.topics.some((t) => post.text.includes(t));

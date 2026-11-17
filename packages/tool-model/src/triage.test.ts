@@ -2,14 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { revise } from "@kbs/skill";
 import type { Interest, Post } from "@reply-guy/facts";
-import {
-  type Fetch,
-  jevTriage,
-  REV3,
-  SKILL_ID,
-  TRIAGE,
-  unconfiguredTriage,
-} from "./index.ts";
+import { REV3, SKILL_ID, TRIAGE } from "@reply-guy/producers";
+import { type Fetch, jevTriage, unconfiguredTriage } from "./index.ts";
 import {
   GOLDEN_KIND,
   GOLDEN_KIND_CHOICES,
@@ -50,6 +44,7 @@ const interest: Interest = {
   topics: ["rendering"],
   skip: [],
   threshold: 0.6,
+  pinThreshold: false,
 };
 
 function fake(answer: {
@@ -242,5 +237,46 @@ describe("jev triage", () => {
       retryAfterSeconds: null,
     });
     assert.equal(sent.length, 0);
+  });
+
+  it("fingerprints what it would ask: a new cut-off alone asks the same", () => {
+    const { triage } = fake(ok);
+    const base = { post, interest, skill: null };
+    const rev31 = revise(TRIAGE, REV3, {
+      rev: "rev3.1",
+      note: "",
+      edits: [{ op: "cutoff", value: 0.65 }],
+    });
+    const same = [
+      triage.fingerprint({ ...base, skill: REV3 }),
+      triage.fingerprint({ ...base, skill: rev31 }),
+      triage.fingerprint({
+        ...base,
+        interest: { ...interest, threshold: 0.8, pinThreshold: true },
+      }),
+    ];
+    assert.deepEqual(new Set(same).size, 1);
+    const reworded = revise(TRIAGE, REV3, {
+      rev: "rev4",
+      note: "",
+      edits: [
+        {
+          op: "reword",
+          decision: "worth_replying",
+          id: "joke",
+          text: "a meme",
+        },
+      ],
+    });
+    const differ = [
+      triage.fingerprint(base),
+      triage.fingerprint({ ...base, skill: reworded }),
+      triage.fingerprint({
+        ...base,
+        interest: { ...interest, me: "someone else" },
+      }),
+      triage.fingerprint({ ...base, post: { ...post, text: "edited" } }),
+    ];
+    assert.equal(new Set(differ).size, 4);
   });
 });

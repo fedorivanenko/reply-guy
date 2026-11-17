@@ -659,3 +659,12 @@ td.actions {
   font-weight: 600;
   text-decoration: underline;
 }
+label.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+input[type="range"]:disabled {
+  opacity: 0.6;
+}

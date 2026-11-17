@@ -20,10 +20,34 @@ export interface FactKind<V = unknown> {
   digest(value: V): string;
 }
 
-/** Declares a kind, its value type taken from its schema. */
+/** Kinds named kbs.* belong to kbs itself: how producers behave, not what an app knows. */
+export const FRAMEWORK_PREFIX = "kbs.";
+
+/** Declares a kind, its value type taken from its schema. An app's kinds may not be named kbs.*. */
 export const defineKind = <Schema extends z.ZodType>(
   kind: Omit<FactKind<z.output<Schema>>, "value"> & { value: Schema },
-): FactKind<z.output<Schema>> => kind as FactKind<z.output<Schema>>;
+): FactKind<z.output<Schema>> => {
+  if (kind.name.startsWith(FRAMEWORK_PREFIX))
+    throw new Error(
+      `Kind ${kind.name}: the ${FRAMEWORK_PREFIX}* names are kbs's own; name an app's kind otherwise.`,
+    );
+  return kind as FactKind<z.output<Schema>>;
+};
+
+/**
+ * Declares one of kbs's own kinds, in the reserved kbs.* namespace: facts about how producers
+ * behave (the skill revision in use), kept in the same space as the facts they shape, so a change
+ * re-runs what read it. For kbs packages only.
+ */
+export const defineFrameworkKind = <Schema extends z.ZodType>(
+  kind: Omit<FactKind<z.output<Schema>>, "value"> & { value: Schema },
+): FactKind<z.output<Schema>> => {
+  if (!kind.name.startsWith(FRAMEWORK_PREFIX))
+    throw new Error(
+      `Kind ${kind.name}: a kbs kind is named ${FRAMEWORK_PREFIX}*.`,
+    );
+  return kind as FactKind<z.output<Schema>>;
+};
 
 /** A kind as a fact names it: "post@1". */
 export const kindId = (kind: Pick<FactKind, "name" | "version">): string =>

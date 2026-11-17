@@ -6,6 +6,7 @@ import {
   invalidate,
   type JobRow,
 } from "@kbs/engine";
+import { type SkillActive, skillActiveKind, skillId } from "@kbs/skill";
 import {
   type Inbox,
   type Interest,
@@ -16,7 +17,12 @@ import {
   type Watch,
   WINDOW_HOURS,
 } from "@reply-guy/facts";
-import type { Services } from "@reply-guy/producers";
+import {
+  cutoffOf,
+  REV3,
+  type Services,
+  TRIAGE_PRODUCER,
+} from "@reply-guy/producers";
 import { z } from "zod";
 
 // What you can do with reply-guy: the single source both surfaces (JSON and MCP) project. A command
@@ -97,7 +103,7 @@ export const unwatch = command({
 export const setInterest = command({
   name: "set_interest",
   description:
-    "Say who you are and what makes a post worth replying to: a line about you (what you build, your field), topics you reply about, topics to skip, and how sure the judgement must be (0 to 1, default 0.6). Without topics, anything that is not noise is considered. Open posts are judged again.",
+    "Say who you are and what makes a post worth replying to: a line about you (what you build, your field), topics you reply about, topics to skip, and how sure the judgement must be (0 to 1, default 0.6). Without topics, anything that is not noise is considered. Open posts are judged again. The threshold is where the triage starts: it tunes it from your judgements (not for me, worth answering, replied) unless pinThreshold keeps yours; a new threshold alone asks the triage nothing again.",
   props: z.object({
     me: z
       .string()
@@ -107,6 +113,12 @@ export const setInterest = command({
     topics: z.array(z.string().min(1)).optional(),
     skip: z.array(z.string().min(1)).optional(),
     threshold: z.number().min(0).max(1).optional(),
+    pinThreshold: z
+      .boolean()
+      .optional()
+      .describe(
+        "Keep this threshold. Otherwise the triage tunes it from your judgements, starting here.",
+      ),
   }),
   run: async (ctx, p) => {
     const { jobId } = await write(ctx, "interest.set", p);
@@ -296,9 +308,24 @@ export const status = command({
         relevant: posts.filter((p) => relevant.has(p.id)).length,
       };
     });
+    const interest =
+      (await currentValue<Interest>(ctx, "interest", ME)) ?? null;
+    const active = await currentValue<SkillActive>(
+      ctx,
+      skillActiveKind.name,
+      TRIAGE_PRODUCER,
+    );
+    const wording = active?.skill ?? REV3;
     return {
       watching,
-      interest: (await currentValue<Interest>(ctx, "interest", ME)) ?? null,
+      interest,
+      // What the triage judges with: its revision, and the cut-off in use (tuned, or yours).
+      triage: {
+        skill: skillId(wording),
+        cutoff: interest ? cutoffOf(interest, active) : null,
+        tuned: !!active && !interest?.pinThreshold,
+        why: active?.why ?? null,
+      },
       recentJobs: jobs.slice(0, 10).map((j) => ({
         id: j.id,
         trigger:
@@ -345,8 +372,19 @@ export const status = command({
         ? `Watching ${watching.length}:\n${lines.join("\n")}`
         : "Watching nobody yet.",
       interest
-        ? `Interest: ${interest.topics.length ? interest.topics.join(", ") : "any topic"} (threshold ${interest.threshold}).`
+        ? `Interest: ${interest.topics.length ? interest.topics.join(", ") : "any topic"} (threshold ${interest.threshold}${interest.pinThreshold ? ", kept" : ""}).`
         : "No interest set yet.",
+      (() => {
+        const t = r.triage as {
+          skill: string;
+          cutoff: number | null;
+          tuned: boolean;
+          why: string | null;
+        };
+        return t.tuned
+          ? `Triage: ${t.skill}, cut-off ${t.cutoff}. ${t.why ?? ""}`
+          : `Triage: ${t.skill}, at your threshold.`;
+      })(),
     ].join("\n");
   },
 });

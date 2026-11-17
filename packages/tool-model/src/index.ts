@@ -1,15 +1,24 @@
+import { digestOf } from "@kbs/core";
 import { check, questions, type Skill, skillId } from "@kbs/skill";
 import { REPLY_KINDS, type ReplyKind } from "@reply-guy/facts";
-import type { Judged, Triage } from "@reply-guy/producers";
-import { DECISION_MODEL, REV3, TRIAGE, type TriageVars } from "./skill.ts";
+import {
+  type Judged,
+  REV3,
+  TRIAGE,
+  type Triage,
+  type TriageQuery,
+  type TriageVars,
+} from "@reply-guy/producers";
+import { DECISION_MODEL } from "./skill.ts";
 
 // The Triage port on TypeSafe's Jev, through Vercel AI Gateway's Decisions API: one call per post,
 // two closed questions (is it worth replying to: a probability; what kind of reply: a choice). The
-// questions are rendered from the skill: the active revision when there is one, else rev 3
-// (skill.ts); a revision that breaks the contract is refused. The post goes as one JSON object. The raw answers come back
-// with the judgement, so the cut-off can be re-tuned later without asking again.
+// questions are rendered from the skill (@reply-guy/producers' skill.ts): the active revision when
+// there is one, else rev 3; a revision that breaks the contract is refused. The post goes as one
+// JSON object. The raw answers come back with the judgement, so the cut-off can be re-tuned later
+// without asking again; the fingerprint of a request says when an answer can be reused.
 
-export { DECISION_MODEL, REV3, SKILL_ID, TRIAGE } from "./skill.ts";
+export { DECISION_MODEL } from "./skill.ts";
 
 /** The part of fetch this uses, so it runs anywhere fetch does and tests pass a fake. */
 export type Fetch = (
@@ -57,32 +66,44 @@ export function jevTriage(options: JevTriageOptions): Triage {
     }));
   const rev3 = asked(REV3);
 
+  /** What Jev is sent for a query: the post as one JSON object, and the skill's questions. */
+  const request = ({ post, interest, skill }: TriageQuery) => {
+    const input: TriageVars = {
+      me: interest.me,
+      topics: interest.topics,
+      skip: interest.skip,
+      author: { handle: post.handle },
+      post: { type: post.type, text: post.text },
+      // Only what rev3 was tuned on: the new display fields would change what Jev reads.
+      quoted: post.quoted && {
+        author: post.quoted.author,
+        ownPost: post.quoted.ownPost,
+        text: post.quoted.text,
+      },
+      metrics: post.metrics && {
+        replies: post.metrics.replies,
+        likes: post.metrics.likes,
+        views: post.metrics.views,
+      },
+    };
+    return {
+      model: DECISION_MODEL,
+      input: JSON.stringify(input),
+      questions: skill ? asked(skill) : rev3,
+    };
+  };
+
   return {
-    async judge({ post, interest, skill }) {
+    fingerprint: (query) => digestOf(request(query)),
+
+    async judge(query) {
+      const { skill } = query;
       const problems = skill ? check(TRIAGE, skill) : [];
       if (skill && problems.length)
         return failed(
           `The active skill ${skillId(skill)} breaks its contract: ${problems.join("; ")}`,
           false,
         );
-      const input: TriageVars = {
-        me: interest.me,
-        topics: interest.topics,
-        skip: interest.skip,
-        author: { handle: post.handle },
-        post: { type: post.type, text: post.text },
-        // Only what rev3 was tuned on: the new display fields would change what Jev reads.
-        quoted: post.quoted && {
-          author: post.quoted.author,
-          ownPost: post.quoted.ownPost,
-          text: post.quoted.text,
-        },
-        metrics: post.metrics && {
-          replies: post.metrics.replies,
-          likes: post.metrics.likes,
-          views: post.metrics.views,
-        },
-      };
       let res: Awaited<ReturnType<Fetch>>;
       try {
         res = await fetchFn(options.url ?? GATEWAY, {
@@ -91,11 +112,7 @@ export function jevTriage(options: JevTriageOptions): Triage {
             authorization: `Bearer ${options.apiKey}`,
             "content-type": "application/json",
           },
-          body: JSON.stringify({
-            model: DECISION_MODEL,
-            input: JSON.stringify(input),
-            questions: skill ? asked(skill) : rev3,
-          }),
+          body: JSON.stringify(request(query)),
         });
       } catch (e) {
         return failed(
@@ -144,6 +161,7 @@ export function jevTriage(options: JevTriageOptions): Triage {
 /** A triage that cannot judge, and says why: what runs when no AI Gateway key is set. */
 export const unconfiguredTriage = (reason: string): Triage => ({
   judge: async () => failed(reason, false),
+  fingerprint: () => "unconfigured",
 });
 
 function globalFetch(): Fetch {

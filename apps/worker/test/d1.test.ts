@@ -67,6 +67,8 @@ const services: Services = {
     }),
   },
   triage: {
+    fingerprint: ({ post, interest }) =>
+      `${post.id}|${post.text}|${interest.me}|${interest.topics.join(",")}`,
     judge: async ({ post, interest }) => {
       const hit = interest.topics.some((t) => post.text.includes(t));
       return {

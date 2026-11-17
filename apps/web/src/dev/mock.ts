@@ -6,6 +6,7 @@ import {
   type Job,
   type Pending,
   type StatusResult,
+  type TriageState,
 } from "../api.ts";
 import { bucketOf, type Entry, testingBatch, WHY } from "./sample.ts";
 
@@ -31,6 +32,7 @@ export interface DevSettings {
 interface World {
   accounts: Account[];
   interest: Interest | null;
+  triage: TriageState;
   jobs: Job[];
   entries: Entry[];
   judging: number;
@@ -156,12 +158,27 @@ const INTEREST: Interest = {
   topics: [],
   skip: ["crypto"],
   threshold: 0.6,
+  pinThreshold: false,
+};
+
+const UNTUNED: TriageState = {
+  skill: "post.triage@2/rev3",
+  cutoff: 0.6,
+  tuned: false,
+  why: null,
 };
 
 function build(scenario: Scenario): World {
   switch (scenario) {
     case "batch":
       return {
+        // Shows a tuned triage (mock numbers): the Interest page's "tuned" state.
+        triage: {
+          skill: "post.triage@2/rev3.1",
+          cutoff: 0.65,
+          tuned: true,
+          why: "Tuned from 24 judgements: 0.60 → 0.65, agreeing on 21 instead of 19.",
+        },
         accounts: [
           account("caidanwilliams", {
             posts: 20,
@@ -171,11 +188,12 @@ function build(scenario: Scenario): World {
         ],
         interest: INTEREST,
         jobs: [job("pull", 12), job("watch.set caidanwilliams", 60 * 30)],
-        entries: testingBatch(INTEREST.threshold),
+        entries: testingBatch(0.65),
         judging: 0,
       };
     case "empty":
       return {
+        triage: UNTUNED,
         accounts: [],
         interest: null,
         jobs: [],
@@ -184,6 +202,7 @@ function build(scenario: Scenario): World {
       };
     case "busy":
       return {
+        triage: UNTUNED,
         accounts: [
           account("ada_builds"),
           account("lin_dev"),
@@ -196,6 +215,7 @@ function build(scenario: Scenario): World {
       };
     case "problems":
       return {
+        triage: UNTUNED,
         accounts: [
           account("ada_builds", {
             lastPull: {
@@ -292,6 +312,10 @@ export function mockBackend(
     status: (): StatusResult => ({
       watching: world.accounts,
       interest: world.interest,
+      triage: {
+        ...world.triage,
+        tuned: world.triage.tuned && !world.interest?.pinThreshold,
+      },
       recentJobs: world.jobs,
     }),
     mark: (p) => {
@@ -347,7 +371,11 @@ export function mockBackend(
         ...(world.interest ?? INTEREST),
         ...(p as Partial<Interest>),
       };
-      const t = world.interest.threshold;
+      // The cut-off in use: yours when kept or untuned, else the tuned one.
+      const t =
+        world.interest.pinThreshold || !world.triage.tuned
+          ? world.interest.threshold
+          : (world.triage.cutoff ?? world.interest.threshold);
       for (const e of world.entries) e.bucket = bucketOf(e.post.score, t);
       world.jobs.unshift(job("interest.set"));
       return { jobId: world.jobs[0]?.id, interest: world.interest };

@@ -1,11 +1,13 @@
 import { defineRegistry } from "@kbs/core";
 import { KINDS } from "@reply-guy/facts";
+import { skillCalibrate } from "./calibrate.ts";
 import { inbox } from "./inbox.ts";
 import { interestSet, labelRecord, outcomeRecord, watchSet } from "./inputs.ts";
 import type { Services } from "./services.ts";
 import { timelineRead } from "./timeline.ts";
 import { postTriage } from "./triage.ts";
 
+export { skillCalibrate } from "./calibrate.ts";
 export { inbox } from "./inbox.ts";
 export {
   interestSet,
@@ -14,6 +16,7 @@ export {
   watchSet,
 } from "./inputs.ts";
 export * from "./services.ts";
+export * from "./skill.ts";
 export { newerId, READ_MAX, timelineRead, upgradePost } from "./timeline.ts";
 export { KIND_WHY, postTriage } from "./triage.ts";
 
@@ -28,6 +31,7 @@ export const registry = defineRegistry<Services>({
     timelineRead,
     postTriage,
     inbox,
+    skillCalibrate,
   ],
   builders: {
     timeline: {

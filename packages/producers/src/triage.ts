@@ -1,14 +1,16 @@
-import { kindId, newFact, ref } from "@kbs/core";
+import { isOf, kindId, newFact, ref } from "@kbs/core";
+import { skillActiveKind, skillId } from "@kbs/skill";
 import {
   interestKind,
   ME,
   postKind,
   type ReplyKind,
-  skillActiveKind,
+  type Verdict,
   verdictKind,
 } from "@reply-guy/facts";
 import { z } from "zod";
 import { define, whenXFailed } from "./services.ts";
+import { cutoffOf, TRIAGE_PRODUCER, wordingIn } from "./skill.ts";
 
 /** How a verdict names the reply that fits. */
 export const KIND_WHY: Record<ReplyKind, string> = {
@@ -20,12 +22,14 @@ export const KIND_WHY: Record<ReplyKind, string> = {
 
 /**
  * Judges whether one post is worth replying to for you, with the triage (Jev): a probability and the
- * reply that would fit. Your threshold decides what is relevant. Runs again when your interest
- * changes, and when a new skill revision is promoted, since it reads both.
+ * reply that would fit. The cut-off in use decides what is relevant: the triage's tuned one, or
+ * your threshold. Runs again when your interest or the skill in use changes, since it reads both;
+ * when what the triage would be asked is unchanged (only the cut-off moved), it reuses the answer
+ * it has and asks nothing.
  */
 export const postTriage = define({
   name: "post.triage",
-  version: 2,
+  version: 3,
   label: "Judge a post",
   description:
     "Asks the triage whether one post is worth replying to for you, and what kind of reply would fit; records a verdict with the probability.",
@@ -35,10 +39,10 @@ export const postTriage = define({
   reads: ({ postId }) => [
     ref(postKind, postId),
     ref(interestKind, ME),
-    ref(skillActiveKind, "post.triage"),
+    ref(skillActiveKind, TRIAGE_PRODUCER),
   ],
   mode: "queued",
-  async run({ input, get, services, now }) {
+  async run({ input, get, previous, services, now }) {
     const post = get(postKind, input.postId);
     // The post left the window: its verdict goes too, so nothing keeps reading it.
     if (!post) return { ok: true, facts: [] };
@@ -48,32 +52,54 @@ export const postTriage = define({
         ok: false,
         reason: "No interest set yet: call set_interest first",
       };
-    // The promoted revision, or none: the triage then uses the one it ships with.
-    const skill = get(skillActiveKind, "post.triage")?.skill ?? null;
-    const judged = await services.triage.judge({ post, interest, skill });
-    if (!judged.ok) return whenXFailed(judged);
+    const active = get(skillActiveKind, TRIAGE_PRODUCER);
+    const query = { post, interest, skill: active?.skill ?? null };
+    const asked = services.triage.fingerprint(query);
+    const before = previous.find((f) => isOf(f, verdictKind))?.value as
+      | (Verdict & { asked?: string | null; suggested?: ReplyKind | null })
+      | undefined;
 
-    const score = Math.min(1, Math.max(0, judged.probability));
-    const relevant = score >= interest.threshold;
-    const kind = relevant ? (judged.kind ?? "give_view") : null;
+    // Asked the same before: only the cut-off can have moved. Reuse the answer.
+    let answer: {
+      score: number;
+      suggested: ReplyKind | null;
+      answers: unknown;
+      cost: number | null;
+    };
+    if (before && before.asked === asked) {
+      answer = {
+        score: before.score,
+        suggested: before.suggested ?? null,
+        answers: before.answers,
+        cost: null,
+      };
+    } else {
+      const judged = await services.triage.judge(query);
+      if (!judged.ok) return whenXFailed(judged);
+      answer = {
+        score: Math.min(1, Math.max(0, judged.probability)),
+        suggested: judged.kind,
+        answers: judged.answers,
+        cost: judged.cost,
+      };
+    }
+
+    const relevant = answer.score >= cutoffOf(interest, active);
+    const kind = relevant ? (answer.suggested ?? "give_view") : null;
+    const value: Verdict = {
+      relevant,
+      score: answer.score,
+      kind,
+      suggested: answer.suggested,
+      why: kind ? KIND_WHY[kind] : "Not worth replying to.",
+      skill: skillId(wordingIn(active)),
+      answers: answer.answers,
+      asked,
+    };
     return {
       ok: true,
-      facts: [
-        newFact(
-          verdictKind,
-          post.id,
-          {
-            relevant,
-            score,
-            kind,
-            why: kind ? KIND_WHY[kind] : "Not worth replying to.",
-            skill: judged.skill,
-            answers: judged.answers,
-          },
-          now,
-        ),
-      ],
-      ...(judged.cost === null ? {} : { cost: judged.cost }),
+      facts: [newFact(verdictKind, post.id, value, now)],
+      ...(answer.cost === null ? {} : { cost: answer.cost }),
     };
   },
 });

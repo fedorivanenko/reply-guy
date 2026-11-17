@@ -37,9 +37,19 @@ export interface Job {
   };
 }
 
+/** What the triage judges with: its skill revision, and the cut-off in use. */
+export interface TriageState {
+  skill: string;
+  cutoff: number | null;
+  /** The cut-off was tuned from your judgements (and you did not keep your own). */
+  tuned: boolean;
+  why: string | null;
+}
+
 export interface StatusResult {
   watching: Account[];
   interest: Interest | null;
+  triage: TriageState;
   recentJobs: Job[];
 }
 

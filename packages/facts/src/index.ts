@@ -1,5 +1,5 @@
 import { defineKind, digestOf } from "@kbs/core";
-import { skillId, skillSchema } from "@kbs/skill";
+import { skillActiveKind } from "@kbs/skill";
 import { z } from "zod";
 
 // reply-guy's fact kinds: what one user's space holds. Every one is returned by a producer; the ones
@@ -34,7 +34,7 @@ export const watchKind = defineKind({
 /** What makes a post worth replying to for you, from props. Keyed ME. */
 export const interestKind = defineKind({
   name: "interest",
-  version: 2,
+  version: 3,
   label: "What makes a post worth replying to",
   value: z.object({
     /** Who you are and what you build, in a line or two: what triage judges posts for. */
@@ -42,19 +42,31 @@ export const interestKind = defineKind({
     /** What you reply about; optional: anything that is not noise is worth considering. */
     topics: z.array(z.string().min(1)),
     skip: z.array(z.string().min(1)),
-    /** The probability a post needs to be pending, 0 to 1. */
+    /**
+     * The probability a post needs to be to reply, 0 to 1: where the triage's cut-off starts. The
+     * triage then tunes it from your judgements, unless you keep it (pinThreshold).
+     */
     threshold: z.number().min(0).max(1),
+    pinThreshold: z.boolean(),
   }),
   freshness: "never",
   digest: digestOf,
 });
 
-/** What you did with a post, from props. Keyed by post id. */
+/**
+ * What you did with a post, from props. Keyed by post id. Keeps what the triage said of it then, so
+ * a reply still counts as a yes for its calibration after the post leaves the window.
+ */
 export const outcomeKind = defineKind({
   name: "outcome",
-  version: 1,
+  version: 2,
   label: "What you did with a post",
-  value: z.object({ action: z.enum(["replied", "skipped"]) }),
+  value: z.object({
+    action: z.enum(["replied", "skipped"]),
+    verdict: z
+      .object({ score: z.number().min(0).max(1), skill: z.string() })
+      .nullable(),
+  }),
   freshness: "never",
   digest: digestOf,
 });
@@ -183,7 +195,7 @@ export type ReplyKind = z.output<typeof replyKind>;
 /** Whether a post is worth replying to for you, and what kind of reply. Keyed by post id. */
 export const verdictKind = defineKind({
   name: "verdict",
-  version: 2,
+  version: 3,
   label: "Whether a post is worth replying to",
   value: z.object({
     relevant: z.boolean(),
@@ -191,10 +203,17 @@ export const verdictKind = defineKind({
     score: z.number().min(0).max(1),
     /** The reply that would fit; null when the post is not relevant. */
     kind: replyKind.nullable(),
+    /** The reply the triage named, kept whatever the cut-off: a new cut-off can make it the kind. */
+    suggested: replyKind.nullable(),
     why: z.string(),
     /** Which skill judged it, and its raw answers: kept to re-tune the cut-off without asking again. */
     skill: z.string(),
     answers: z.unknown(),
+    /**
+     * A fingerprint of what the triage was asked (the post, your interest, the skill's wording):
+     * the same fingerprint again means the same answer, so a new cut-off alone asks nothing.
+     */
+    asked: z.string().nullable(),
   }),
   freshness: "never",
   // A nudged score does not change the inbox; the decision, its rank and the kind do.
@@ -293,24 +312,6 @@ export const inboxKind = defineKind({
         list.map((p) => [p.postId, p.score, p.kind, p.why, p.picked]),
       ),
     ),
-});
-
-/**
- * The skill revision a model-calling producer uses, keyed by the producer ("post.triage"). Absent
- * until a revision is promoted: the producer then uses the one it ships with. A new one makes the
- * producer judge again everything it judged.
- */
-export const skillActiveKind = defineKind({
-  name: "skill.active",
-  version: 1,
-  label: "The skill revision in use",
-  value: z.object({
-    skill: skillSchema,
-    /** Why it is the one in use: what it won by, or that you chose it. */
-    why: z.string(),
-  }),
-  freshness: "never",
-  digest: (v) => digestOf(skillId(v.skill)),
 });
 
 export type Watch = z.output<typeof watchKind.value>;

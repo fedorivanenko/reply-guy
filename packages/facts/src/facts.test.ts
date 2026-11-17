@@ -10,6 +10,8 @@ describe("digests", () => {
     why: "",
     skill: "post.triage@2/rev3",
     answers: null,
+    suggested: "give_view",
+    asked: null,
     ...o,
   });
 

@@ -1,3 +1,4 @@
+import { defineFrameworkKind, digestOf } from "@kbs/core";
 import { z } from "zod";
 
 // kbs typed skills. A producer that asks a model splits in two:
@@ -384,4 +385,174 @@ export function revise<V>(
   problems.push(...check(contract, skill));
   if (problems.length) throw new SkillError(problems);
   return skill;
+}
+
+// --- The revision in use, as a fact (kbs's own kind) ---
+
+/**
+ * The skill revision a producer uses, keyed by the producer ("post.triage"), in the space whose
+ * facts it shapes. Absent until one is promoted: the producer then uses the one it ships with. A
+ * producer that declares it reads this runs again when a new revision is promoted.
+ */
+export const skillActiveKind = defineFrameworkKind({
+  name: "kbs.skill.active",
+  version: 1,
+  label: "The skill revision in use",
+  value: z.object({
+    skill: skillSchema,
+    /** Why it is the one in use: what it won by, or what calibration found. */
+    why: z.string(),
+  }),
+  freshness: "never",
+  digest: (v) => digestOf(skillId(v.skill)),
+});
+export type SkillActive = z.output<typeof skillActiveKind.value>;
+
+// --- Calibration: a producer tunes its own cut-off ---
+
+/**
+ * One judgement to calibrate on: what the model said (the probability its predicate decision got,
+ * under a given wording) and what it should have said.
+ */
+export interface Judgement {
+  probability: number;
+  expected: boolean;
+  /** The revision whose wording produced the probability. */
+  skill: string;
+}
+
+export interface CalibrationRules {
+  /** The range the cut-off stays in. */
+  min: number;
+  max: number;
+  /** The most it moves at once. */
+  step: number;
+  /** The least change worth a new revision, so it does not flicker. */
+  minChange: number;
+  /** How many judgements it needs, and of each answer. */
+  minJudgements: number;
+  minEach: number;
+  /** How much a miss (a yes judged no) costs against a wrong yes. */
+  missWeight: number;
+}
+
+export const DEFAULT_CALIBRATION: CalibrationRules = {
+  min: 0.4,
+  max: 0.85,
+  step: 0.05,
+  minChange: 0.02,
+  minJudgements: 20,
+  minEach: 5,
+  missWeight: 2,
+};
+
+export type Calibration =
+  | { moved: false; reason: string; judgements: number }
+  | {
+      moved: true;
+      cutoff: number;
+      judgements: number;
+      /** Agreement with the expected answers, before and after. */
+      agreeBefore: number;
+      agreeAfter: number;
+      why: string;
+    };
+
+/**
+ * The same wording, whatever its cut-off: "post.triage@2/rev3.2" → "post.triage@2/rev3". A
+ * calibrated revision is its parent plus ".n"; only judgements made under the same wording say
+ * anything about where its cut-off belongs.
+ */
+export const wordingOf = (id: string) => id.replace(/(\.\d+)+$/, "");
+
+/** The next calibrated revision's name: rev3 → rev3.1 → rev3.2. */
+export function calibratedRev(rev: string): string {
+  const m = /^(.*?)(?:\.(\d+))?$/.exec(rev);
+  const base = m?.[1] ?? rev;
+  return `${base}.${Number(m?.[2] ?? 0) + 1}`;
+}
+
+/**
+ * Where the cut-off should be for these judgements: the one that costs least, a miss costing
+ * missWeight wrong yeses, ties going to the nearest to now, then moved at most one step. Judgements
+ * made under another wording are left out. No move without enough of them, or for less than
+ * minChange.
+ */
+export function calibrate(
+  skill: Skill,
+  judgements: Judgement[],
+  rules: CalibrationRules = DEFAULT_CALIBRATION,
+): Calibration {
+  const wording = wordingOf(skillId(skill));
+  const js = judgements.filter((j) => wordingOf(j.skill) === wording);
+  const yes = js.filter((j) => j.expected).length;
+  const no = js.length - yes;
+  if (
+    js.length < rules.minJudgements ||
+    yes < rules.minEach ||
+    no < rules.minEach
+  )
+    return {
+      moved: false,
+      judgements: js.length,
+      reason: `${js.length} judgements (${yes} yes, ${no} no) under this wording; it needs ${rules.minJudgements}, with ${rules.minEach} of each`,
+    };
+
+  const costAt = (t: number) =>
+    js.reduce(
+      (c, j) =>
+        c +
+        (j.expected && j.probability < t
+          ? rules.missWeight
+          : !j.expected && j.probability >= t
+            ? 1
+            : 0),
+      0,
+    );
+  const agreeAt = (t: number) =>
+    js.filter((j) => j.probability >= t === j.expected).length;
+  const now = skill.cutoff;
+  let best = now;
+  let bestCost = costAt(now);
+  for (
+    let i = Math.round(rules.min * 100);
+    i <= Math.round(rules.max * 100);
+    i++
+  ) {
+    const t = i / 100;
+    const c = costAt(t);
+    if (
+      c < bestCost ||
+      (c === bestCost && Math.abs(t - now) < Math.abs(best - now))
+    ) {
+      best = t;
+      bestCost = c;
+    }
+  }
+  const cutoff =
+    Math.round(
+      Math.min(
+        rules.max,
+        Math.max(
+          rules.min,
+          now + Math.max(-rules.step, Math.min(rules.step, best - now)),
+        ),
+      ) * 100,
+    ) / 100;
+  if (Math.abs(cutoff - now) < rules.minChange - 1e-9)
+    return {
+      moved: false,
+      judgements: js.length,
+      reason: `the best cut-off, ${best.toFixed(2)}, is within ${rules.minChange} of ${now.toFixed(2)}`,
+    };
+  const agreeBefore = agreeAt(now);
+  const agreeAfter = agreeAt(cutoff);
+  return {
+    moved: true,
+    cutoff,
+    judgements: js.length,
+    agreeBefore,
+    agreeAfter,
+    why: `Tuned from ${js.length} judgements: ${now.toFixed(2)} → ${cutoff.toFixed(2)}${cutoff !== best ? ` (on the way to ${best.toFixed(2)})` : ""}, agreeing on ${agreeAfter} instead of ${agreeBefore}.`,
+  };
 }

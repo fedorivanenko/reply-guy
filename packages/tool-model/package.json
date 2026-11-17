@@ -9,6 +9,7 @@
     "typecheck": "tsc --project tsconfig.json && tsc --project tsconfig.test.json"
   },
   "dependencies": {
+    "@kbs/core": "workspace:*",
     "@kbs/skill": "workspace:*",
     "@reply-guy/facts": "workspace:*",
     "@reply-guy/producers": "workspace:*",

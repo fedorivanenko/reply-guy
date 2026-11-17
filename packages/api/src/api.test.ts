@@ -48,6 +48,8 @@ const services: Services = {
     recentPosts: async () => ({ ok: true, value: posted }),
   },
   triage: {
+    fingerprint: ({ post, interest }) =>
+      `${post.id}|${post.text}|${interest.me}|${interest.topics.join(",")}`,
     judge: async ({ post, interest }) => {
       const hit = interest.topics.some((t) => post.text.includes(t));
       return {
@@ -183,6 +185,13 @@ describe("JSON surface", () => {
     await call("mark", { postId: "101", action: "replied" });
 
     const status = await call("status");
+    // Nothing tuned yet: the triage asks with rev 3, at your threshold.
+    assert.deepEqual(status.body.triage, {
+      skill: "post.triage@2/rev3",
+      cutoff: 0.6,
+      tuned: false,
+      why: null,
+    });
     const [alice] = status.body.watching as {
       handle: string;
       posts: number;

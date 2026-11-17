@@ -64,15 +64,16 @@ export const watchSet = define({
 /** Says what makes a post worth replying to. */
 export const interestSet = define({
   name: "interest.set",
-  version: 2,
+  version: 3,
   label: "Say what is worth replying to",
   description:
-    'Sets who you are, the topics you reply about, what to skip, and how sure triage must be. Takes {"me"?: "who you are", "topics"?: ["…"], "skip"?: ["…"], "threshold"?: 0.6}.',
+    'Sets who you are, the topics you reply about, what to skip, and how sure triage must be. Takes {"me"?: "who you are", "topics"?: ["…"], "skip"?: ["…"], "threshold"?: 0.6, "pinThreshold"?: false}. The triage tunes the threshold from your judgements unless pinThreshold keeps yours.',
   input: z.object({
     me: z.string().trim().max(500).default(""),
     topics: z.array(z.string().trim().min(1)).default([]),
     skip: z.array(z.string().trim().min(1)).default([]),
     threshold: z.number().min(0).max(1).default(0.6),
+    pinThreshold: z.boolean().default(false),
   }),
   produces: [kindId(interestKind)],
   source: () => "interest|me",
@@ -83,10 +84,13 @@ export const interestSet = define({
   }),
 });
 
-/** Records what you did with a pending post, which takes it out of the inbox; null takes it back. */
+/**
+ * Records what you did with a pending post, which takes it out of the inbox; null takes it back.
+ * Keeps what the triage said of it, so a reply still counts for its calibration later.
+ */
 export const outcomeRecord = define({
   name: "outcome.record",
-  version: 2,
+  version: 3,
   label: "Mark a post replied or skipped",
   description:
     'Takes {"postId": "…", "action": "replied" | "skipped" | null}; the post leaves the inbox, or with null comes back.',
@@ -96,15 +100,29 @@ export const outcomeRecord = define({
   }),
   produces: [kindId(outcomeKind)],
   source: ({ postId }) => `outcome|${postId}`,
+  reads: ({ postId }) => [ref(verdictKind, postId)],
   mode: "inline",
-  run: async ({ input, now }) => ({
-    ok: true,
+  async run({ input, get, now }) {
     // Nothing for the source removes the outcome: the post is open again.
-    facts:
-      input.action === null
-        ? []
-        : [newFact(outcomeKind, input.postId, { action: input.action }, now)],
-  }),
+    if (input.action === null) return { ok: true, facts: [] };
+    const verdict = get(verdictKind, input.postId);
+    return {
+      ok: true,
+      facts: [
+        newFact(
+          outcomeKind,
+          input.postId,
+          {
+            action: input.action,
+            verdict: verdict
+              ? { score: verdict.score, skill: verdict.skill }
+              : null,
+          },
+          now,
+        ),
+      ],
+    };
+  },
 });
 
 /**

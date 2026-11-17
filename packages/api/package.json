@@ -14,7 +14,8 @@
     "@reply-guy/facts": "workspace:*",
     "@reply-guy/producers": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "zod": "4.6.5"
+    "zod": "4.6.5",
+    "@kbs/skill": "workspace:*"
   },
   "devDependencies": {
     "@kbs/testing": "workspace:*"

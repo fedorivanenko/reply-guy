@@ -93,13 +93,20 @@ export type Judged =
     };
 
 /** Judges one post for you. tool-model implements it on Jev; tests pass fakes. */
+export interface TriageQuery {
+  post: Post;
+  interest: Interest;
+  /** The revision whose wording to ask with, or null for the one the triage ships with. */
+  skill: Skill | null;
+}
+
 export interface Triage {
-  /** `skill`: the revision in use, or null for the one the triage ships with. */
-  judge(query: {
-    post: Post;
-    interest: Interest;
-    skill: Skill | null;
-  }): Promise<Judged>;
+  judge(query: TriageQuery): Promise<Judged>;
+  /**
+   * What judge would ask, as a fingerprint: the same fingerprint means the same question, so its
+   * answer can be reused. Leaves out the cut-off, which the triage is never asked about.
+   */
+  fingerprint(query: TriageQuery): string;
 }
 
 export interface Services {

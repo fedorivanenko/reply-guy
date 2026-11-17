@@ -1,4 +1,5 @@
 import { answers, EVERY, type FactRef, kindId, newFact, ref } from "@kbs/core";
+import { skillActiveKind } from "@kbs/skill";
 import {
   type InboxPost,
   inboxKind,
@@ -15,6 +16,7 @@ import {
 } from "@reply-guy/facts";
 import { z } from "zod";
 import { define } from "./services.ts";
+import { cutoffOf, TRIAGE_PRODUCER } from "./skill.ts";
 import { upgradePost } from "./timeline.ts";
 
 /**
@@ -24,7 +26,7 @@ import { upgradePost } from "./timeline.ts";
  */
 export const inbox = define({
   name: "inbox",
-  version: 4,
+  version: 5,
   label: "Posts waiting for a reply",
   description: `Lists the posts of the last ${WINDOW_HOURS}h that you have not replied to, skipped or judged not for you, best first: the relevant ones and the ones you picked, the ones up to ${MAYBE_BELOW} under your threshold, and the rest.`,
   input: z.object({}),
@@ -36,6 +38,7 @@ export const inbox = define({
     ref(outcomeKind, EVERY),
     ref(labelKind, EVERY),
     ref(interestKind, ME),
+    ref(skillActiveKind, TRIAGE_PRODUCER),
   ],
   standing: true,
   mode: "inline",
@@ -66,7 +69,11 @@ export const inbox = define({
     ].filter((r) => !has(r) && !givenUp(r));
     if (missing.length > 0) return { ok: "missing", missing };
 
-    const threshold = get(interestKind, ME)?.threshold ?? 1;
+    // Maybe is measured from the cut-off in use: the tuned one, or your threshold.
+    const interest = get(interestKind, ME);
+    const threshold = interest
+      ? cutoffOf(interest, get(skillActiveKind, TRIAGE_PRODUCER))
+      : 1;
     const lists = {
       pending: [] as InboxPost[],
       maybe: [] as InboxPost[],

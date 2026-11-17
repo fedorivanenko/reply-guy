@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useState } from "react";
-import { CommandError, type Pending } from "./api.ts";
+import { CommandError, type Pending, type TriageState } from "./api.ts";
 import { ago, useCommand, useInbox, useStatus } from "./data.ts";
 import {
   type Action,
@@ -287,6 +287,8 @@ export function InterestView() {
       topics={i?.topics.join(", ") ?? ""}
       skip={i?.skip.join(", ") ?? ""}
       threshold={i?.threshold ?? 0.6}
+      pinThreshold={i?.pinThreshold ?? false}
+      triage={status.data.triage}
     />
   );
 }
@@ -296,17 +298,24 @@ function InterestForm(props: {
   topics: string;
   skip: string;
   threshold: number;
+  pinThreshold: boolean;
+  triage: TriageState;
 }) {
   const save = useCommand<{
     me: string;
     topics: string[];
     skip: string[];
     threshold: number;
+    pinThreshold: boolean;
   }>("set_interest");
   const [me, setMe] = useState(props.me);
   const [topics, setTopics] = useState(props.topics);
   const [skip, setSkip] = useState(props.skip);
   const [threshold, setThreshold] = useState(props.threshold);
+  const [pin, setPin] = useState(props.pinThreshold);
+  const t = props.triage;
+  // Tuned and not kept: the triage moves the cut-off itself; your threshold was where it started.
+  const auto = t.tuned && !pin;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -315,6 +324,7 @@ function InterestForm(props: {
       topics: list(topics),
       skip: list(skip),
       threshold,
+      pinThreshold: pin,
     });
   };
 
@@ -354,7 +364,11 @@ function InterestForm(props: {
           placeholder="crypto"
         />
         <label htmlFor="threshold">
-          How sure a judgement must be: <strong>{threshold.toFixed(2)}</strong>
+          How sure a judgement must be:{" "}
+          <strong>
+            {(auto && t.cutoff !== null ? t.cutoff : threshold).toFixed(2)}
+          </strong>
+          {auto ? " (tuned)" : ""}
         </label>
         <input
           id="threshold"
@@ -362,9 +376,26 @@ function InterestForm(props: {
           min={0}
           max={1}
           step={0.05}
-          value={threshold}
+          value={auto && t.cutoff !== null ? t.cutoff : threshold}
+          disabled={auto}
           onChange={(e) => setThreshold(Number(e.target.value))}
         />
+        <p className="note">
+          {auto
+            ? `The triage tunes this from your judgements (Not for me, Worth answering, Replied). ${t.why ?? ""} It started at ${threshold.toFixed(2)}.`
+            : pin
+              ? "Kept: the triage uses your threshold and does not tune it."
+              : "The triage starts here and tunes it from your judgements (Not for me, Worth answering, Replied) once it has about 20 of them."}{" "}
+          <span className="muted small">Skill {t.skill}.</span>
+        </p>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={pin}
+            onChange={(e) => setPin(e.target.checked)}
+          />{" "}
+          Keep my threshold
+        </label>
         <Problem error={save.error} />
         <div>
           <button type="submit" disabled={save.isPending}>

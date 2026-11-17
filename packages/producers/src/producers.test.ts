@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { skillActiveKind } from "@kbs/skill";
 import { factIn, factsOf, runProducer, TEST_NOW } from "@kbs/testing";
 import {
   type Inbox,
@@ -12,7 +13,6 @@ import {
   outcomeKind,
   type Post,
   postKind,
-  skillActiveKind,
   timelineKind,
   type Verdict,
   verdictKind,
@@ -26,8 +26,10 @@ import {
   newerId,
   outcomeRecord,
   postTriage,
+  REV3,
   registry,
   type Services,
+  skillCalibrate,
   timelineRead,
   watchSet,
   type XPost,
@@ -75,8 +77,10 @@ function fakeServices(
         },
       },
       triage: {
+        fingerprint: ({ post, interest, skill }) =>
+          `${post.id}|${post.text}|${interest.me}|${skill?.rev ?? "seed"}`,
         judge: async ({ post, skill }) => {
-          calls.judge.push(post.id);
+          calls.judge.push(skill ? `${post.id}@${skill.rev}` : post.id);
           if (opts.failed)
             return {
               ok: false,
@@ -156,6 +160,7 @@ const interest: Interest = {
   topics: ["evals"],
   skip: [],
   threshold: 0.6,
+  pinThreshold: false,
 };
 
 const valuesOf = (
@@ -169,8 +174,8 @@ const valuesOf = (
 // --- tests -----------------------------------------------------------------------------------
 
 describe("registry", () => {
-  it("holds the seven producers and builds timelines and verdicts", () => {
-    assert.equal(registry.producers.size, 7);
+  it("holds the eight producers and builds timelines and verdicts", () => {
+    assert.equal(registry.producers.size, 8);
     assert.equal(registry.builder("timeline")?.producer, "x.timeline.read");
     assert.equal(registry.builder("verdict")?.producer, "post.triage");
   });
@@ -259,12 +264,14 @@ describe("interest.set and outcome.record", () => {
 
   it("records an outcome keyed by the post", async () => {
     const result = await runProducer(outcomeRecord, {
+      // No verdict: an outcome keeps none.
+      allowMissingReads: true,
       input: { postId: "7", action: "skipped" },
       kinds: KINDS,
     });
     assert.deepEqual(
       factsOf(result).map((f) => [f.key, f.value]),
-      [["7", { action: "skipped" }]],
+      [["7", { action: "skipped", verdict: null }]],
     );
   });
 });
@@ -502,14 +509,18 @@ describe("post.triage", () => {
     factIn(postKind, "102", post("102", 2)),
     factIn(interestKind, ME, interest),
   ];
+  // No skill promoted: the triage asks with the one it ships with, at your threshold.
+  const plain = { kinds: KINDS, facts, allowMissingReads: true };
+  const active = (rev: string, cutoff: number) =>
+    factIn(skillActiveKind, "post.triage", {
+      skill: { ...REV3, rev, cutoff },
+      why: "test",
+    });
 
   it("is relevant when the probability reaches your threshold, with the kind of reply", async () => {
     const result = await runProducer(postTriage, {
+      ...plain,
       input: { postId: "102" },
-      kinds: KINDS,
-      facts,
-      // No skill promoted: the triage uses the one it ships with.
-      allowMissingReads: true,
       services: fakeServices({ score: 0.6 }).services,
     });
     assert.deepEqual(valuesOf(result, verdictKind), [
@@ -517,83 +528,114 @@ describe("post.triage", () => {
         relevant: true,
         score: 0.6,
         kind: "ask_craft",
+        suggested: "ask_craft",
         why: "Worth it: ask about the craft.",
-        skill: "test-skill",
+        skill: "post.triage@2/rev3",
         answers: { raw: true },
+        asked: "102|post 102||seed",
       },
     ]);
     assert.equal(result.ok === true && result.cost, 0.0001);
   });
 
-  it("is not relevant below it, drops the kind, and clamps a wild probability", async () => {
+  it("is not relevant below it, drops the kind but keeps the suggestion, and clamps a wild probability", async () => {
     const low = await runProducer(postTriage, {
+      ...plain,
       input: { postId: "102" },
-      kinds: KINDS,
-      facts,
-      // No skill promoted: the triage uses the one it ships with.
-      allowMissingReads: true,
       services: fakeServices({ score: -3 }).services,
     });
-    assert.deepEqual(valuesOf(low, verdictKind), [
-      {
-        relevant: false,
-        score: 0,
-        kind: null,
-        why: "Not worth replying to.",
-        skill: "test-skill",
-        answers: { raw: true },
-      },
-    ]);
+    const [v] = valuesOf(low, verdictKind) as Verdict[];
+    assert.deepEqual(
+      [v?.relevant, v?.score, v?.kind, v?.suggested, v?.why],
+      [false, 0, null, "ask_craft", "Not worth replying to."],
+    );
   });
 
   it("says why when the triage cannot judge, and does not retry a refusal", async () => {
     const result = await runProducer(postTriage, {
+      ...plain,
       input: { postId: "102" },
-      kinds: KINDS,
-      facts,
-      // No skill promoted: the triage uses the one it ships with.
-      allowMissingReads: true,
       services: fakeServices({ failed: "No AI Gateway key" }).services,
     });
     assert.deepEqual(result, { ok: false, reason: "No AI Gateway key" });
   });
 
-  it("does not call the model before you set an interest", async () => {
-    const { services, calls } = fakeServices();
+  it("asks with the promoted wording, and decides at its tuned cut-off", async () => {
+    const { services, calls } = fakeServices({ score: 0.62 });
     const result = await runProducer(postTriage, {
       input: { postId: "102" },
       kinds: KINDS,
-      facts: [factIn(postKind, "102", post("102", 2))],
+      facts: [...facts, active("rev3.1", 0.65)],
       services,
-      allowMissingReads: true,
     });
-    assert.equal(result.ok, false);
-    assert.deepEqual(calls.judge, []);
+    const [v] = valuesOf(result, verdictKind) as Verdict[];
+    assert.deepEqual(calls.judge, ["102@rev3.1"]);
+    assert.deepEqual([v?.skill, v?.relevant], ["post.triage@2/rev3.1", false]);
   });
 
-  it("judges with the promoted skill revision when there is one", async () => {
+  it("keeps to your threshold when you keep it, whatever was tuned", async () => {
     const result = await runProducer(postTriage, {
       input: { postId: "102" },
       kinds: KINDS,
       facts: [
-        ...facts,
-        factIn(skillActiveKind, "post.triage", {
-          skill: {
-            contract: "post.triage@2",
-            rev: "rev4",
-            parent: "rev3",
-            note: "",
-            cutoff: 0.6,
-            decisions: {},
-            cases: [],
-          },
-          why: "won by 3 points",
-        }),
+        factIn(postKind, "102", post("102", 2)),
+        factIn(interestKind, ME, { ...interest, pinThreshold: true }),
+        active("rev3.1", 0.65),
       ],
-      services: fakeServices({ score: 0.9 }).services,
+      services: fakeServices({ score: 0.62 }).services,
     });
-    const [verdict] = valuesOf(result, verdictKind) as Verdict[];
-    assert.equal(verdict?.skill, "promoted:rev4");
+    assert.equal(
+      (valuesOf(result, verdictKind) as Verdict[])[0]?.relevant,
+      true,
+    );
+  });
+
+  it("asks nothing again when only the cut-off moved: it reuses the answer", async () => {
+    const { services, calls } = fakeServices({ score: 0.62 });
+    const before: Verdict = {
+      relevant: true,
+      score: 0.62,
+      kind: "ask_craft",
+      suggested: "ask_craft",
+      why: "Worth it: ask about the craft.",
+      skill: "post.triage@2/rev3",
+      answers: { raw: true },
+      // The same question: the fake fingerprints the post, your me and the wording's revision.
+      asked: "102|post 102||rev3.1",
+    };
+    const result = await runProducer(postTriage, {
+      input: { postId: "102" },
+      kinds: KINDS,
+      facts: [...facts, active("rev3.1", 0.65)],
+      previous: [factIn(verdictKind, "102", before)],
+      services,
+    });
+    const [v] = valuesOf(result, verdictKind) as Verdict[];
+    assert.deepEqual(calls.judge, [], "the triage was not asked");
+    assert.deepEqual(
+      [
+        v?.score,
+        v?.relevant,
+        v?.kind,
+        v?.skill,
+        result.ok === true && result.cost,
+      ],
+      [0.62, false, null, "post.triage@2/rev3.1", null],
+    );
+    // A different question is asked again.
+    const again = fakeServices({ score: 0.62 });
+    await runProducer(postTriage, {
+      input: { postId: "102" },
+      kinds: KINDS,
+      facts: [
+        factIn(postKind, "102", post("102", 2)),
+        factIn(interestKind, ME, { ...interest, me: "someone new" }),
+        active("rev3.1", 0.65),
+      ],
+      previous: [factIn(verdictKind, "102", before)],
+      services: again.services,
+    });
+    assert.deepEqual(again.calls.judge, ["102@rev3.1"]);
   });
 });
 
@@ -602,6 +644,8 @@ describe("inbox", () => {
     relevant,
     score,
     kind: relevant ? "give_view" : null,
+    suggested: "give_view",
+    asked: null,
     why: `why ${score}`,
     skill: "test-skill",
     answers: null,
@@ -611,12 +655,14 @@ describe("inbox", () => {
     const result = await runProducer(inbox, {
       input: {},
       kinds: KINDS,
+      // No skill promoted: the cut-off is your threshold.
+      allowMissingReads: true,
       facts: [
         factIn(watchKind, "42", watch()),
         factIn(interestKind, ME, interest),
         factIn(postKind, "101", post("101", 3)),
         factIn(postKind, "102", post("102", 2)),
-        factIn(outcomeKind, "101", { action: "replied" }),
+        factIn(outcomeKind, "101", { action: "replied", verdict: null }),
       ],
     });
     assert.deepEqual(result, {
@@ -632,6 +678,8 @@ describe("inbox", () => {
     const result = await runProducer(inbox, {
       input: {},
       kinds: KINDS,
+      // No skill promoted: the cut-off is your threshold.
+      allowMissingReads: true,
       facts: [
         factIn(watchKind, "42", watch()),
         factIn(interestKind, ME, interest),
@@ -647,7 +695,7 @@ describe("inbox", () => {
         factIn(verdictKind, "101", verdict(true, 0.7)),
         factIn(verdictKind, "102", verdict(true, 0.9)),
         factIn(verdictKind, "103", verdict(false, 0.2)),
-        factIn(outcomeKind, "104", { action: "skipped" }),
+        factIn(outcomeKind, "104", { action: "skipped", verdict: null }),
       ],
     });
     const [value] = valuesOf(result, inboxKind) as {
@@ -663,6 +711,8 @@ describe("inbox", () => {
     const result = await runProducer(inbox, {
       input: {},
       kinds: KINDS,
+      // No skill promoted: the cut-off is your threshold.
+      allowMissingReads: true,
       facts: [
         factIn(watchKind, "42", watch()),
         factIn(interestKind, ME, interest),
@@ -684,6 +734,8 @@ describe("inbox", () => {
     const result = await runProducer(inbox, {
       input: {},
       kinds: KINDS,
+      // No skill promoted: the cut-off is your threshold.
+      allowMissingReads: true,
       facts: [
         factIn(watchKind, "42", watch()),
         factIn(interestKind, ME, interest),
@@ -717,6 +769,8 @@ describe("inbox", () => {
     const result = await runProducer(inbox, {
       input: {},
       kinds: KINDS,
+      // No skill promoted: the cut-off is your threshold.
+      allowMissingReads: true,
       facts: [
         factIn(watchKind, "42", watch()),
         factIn(interestKind, ME, interest),
@@ -768,9 +822,11 @@ describe("label.record", () => {
       relevant: true,
       score: 0.8,
       kind: "give_view",
+      suggested: "give_view",
       why: "w",
       skill: "test-skill",
       answers: { a: 1 },
+      asked: null,
     };
     const result = await runProducer(labelRecord, {
       input: { postId: "101", worth: false, reason: "joke" },
@@ -822,5 +878,125 @@ describe("label.record", () => {
       allowMissingReads: true,
     });
     assert.deepEqual([back.ok, valuesOf(back, labelKind)], [true, []]);
+  });
+});
+
+describe("skill.calibrate", () => {
+  /** n judgements of one kind, each its own post: labels or replied outcomes. */
+  const labels = (
+    worth: boolean,
+    scores: number[],
+    skill = "post.triage@2/rev3",
+  ) =>
+    scores.map((score, i) =>
+      factIn(labelKind, `${worth ? "y" : "n"}${score}-${i}`, {
+        ...label(worth),
+        verdict: { relevant: score >= 0.6, score, kind: null, skill },
+      }),
+    );
+  const replied = (scores: number[]) =>
+    scores.map((score, i) =>
+      factIn(outcomeKind, `r${score}-${i}`, {
+        action: "replied",
+        verdict: { score, skill: "post.triage@2/rev3" },
+      }),
+    );
+  // Clear yeses and noes, far from the cut-off: they make up the minimum without pulling.
+  const clear = [
+    ...replied(Array(10).fill(0.95)),
+    ...labels(false, Array(10).fill(0.05)),
+  ];
+  const run = (facts: ReturnType<typeof factIn>[], pin = false) =>
+    runProducer(skillCalibrate, {
+      input: {},
+      kinds: KINDS,
+      facts: [
+        factIn(interestKind, ME, { ...interest, pinThreshold: pin }),
+        ...facts,
+      ],
+      allowMissingReads: true,
+    });
+
+  it("tunes nothing until it has enough judgements", async () => {
+    const result = await run(labels(false, [0.62, 0.64]));
+    assert.deepEqual(
+      [result.ok, valuesOf(result, skillActiveKind)],
+      [true, []],
+    );
+  });
+
+  it("promotes rev3.1 with only the cut-off moved, a step toward where your judgements agree", async () => {
+    const result = await run([
+      ...clear,
+      ...labels(false, [0.62, 0.64, 0.66, 0.68, 0.7]),
+      ...labels(true, [0.75, 0.8]),
+    ]);
+    const [active] = valuesOf(result, skillActiveKind) as {
+      skill: typeof REV3;
+      why: string;
+    }[];
+    assert.deepEqual(
+      [active?.skill.rev, active?.skill.parent, active?.skill.cutoff],
+      ["rev3.1", "rev3", 0.65],
+    );
+    assert.deepEqual(
+      active?.skill.decisions,
+      REV3.decisions,
+      "the wording is untouched",
+    );
+    assert.match(active?.why ?? "", /^Tuned from 27 judgements: 0.60 → 0.65/);
+  });
+
+  it("starts from your threshold, and stops when you keep it", async () => {
+    const js = [...clear, ...labels(false, [0.72, 0.74, 0.76, 0.78, 0.8])];
+    const from = await runProducer(skillCalibrate, {
+      input: {},
+      kinds: KINDS,
+      facts: [factIn(interestKind, ME, { ...interest, threshold: 0.7 }), ...js],
+      allowMissingReads: true,
+    });
+    const [tuned] = valuesOf(from, skillActiveKind) as { skill: typeof REV3 }[];
+    assert.equal(tuned?.skill.cutoff, 0.75);
+    const pinned = await run(js, true);
+    assert.deepEqual(valuesOf(pinned, skillActiveKind), []);
+  });
+
+  it("leaves out judgements made under other wording", async () => {
+    const result = await run([
+      ...clear.slice(0, 10),
+      ...labels(false, Array(10).fill(0.05), "post.triage@2/rev2"),
+      ...labels(false, [0.62, 0.64, 0.66, 0.68, 0.7]),
+    ]);
+    assert.deepEqual(
+      valuesOf(result, skillActiveKind),
+      [],
+      "only 15 under rev3's wording",
+    );
+  });
+});
+
+describe("outcome.record", () => {
+  it("keeps what the triage said of the post, for calibration later", async () => {
+    const v: Verdict = {
+      relevant: true,
+      score: 0.7,
+      kind: "give_view",
+      suggested: "give_view",
+      why: "w",
+      skill: "post.triage@2/rev3",
+      answers: null,
+      asked: null,
+    };
+    const result = await runProducer(outcomeRecord, {
+      input: { postId: "101", action: "replied" },
+      kinds: KINDS,
+      facts: [factIn(verdictKind, "101", v)],
+    });
+    assert.deepEqual(valuesOf(result, outcomeKind), [
+      {
+        action: "replied",
+        verdict: { score: 0.7, skill: "post.triage@2/rev3" },
+      },
+    ]);
   });
 });

@@ -9,6 +9,7 @@
     "typecheck": "tsc --project tsconfig.json && tsc --project tsconfig.test.json"
   },
   "dependencies": {
+    "@kbs/core": "workspace:*",
     "zod": "4.6.5"
   }
 }
