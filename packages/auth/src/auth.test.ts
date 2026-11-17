@@ -48,6 +48,14 @@ describe("whoIs", () => {
     });
   });
 
+  it("lets a key through as often as it is used: no daily cap", async () => {
+    const { auth, key, user } = await setup();
+    for (let i = 0; i < 25; i++)
+      assert.deepEqual(await whoIs(auth, request({ "x-api-key": key })), {
+        userId: user.id,
+      });
+  });
+
   it("is no one for a wrong key, a bad token, or nothing", async () => {
     const { auth } = await setup();
     assert.equal(await whoIs(auth, request({ "x-api-key": "nope" })), null);

@@ -29,7 +29,14 @@ export function authOptions(config: AuthConfig) {
     basePath: AUTH_BASE_PATH,
     database: config.database,
     emailAndPassword: { enabled: true, disableSignUp: true },
-    plugins: [apiKey(), mcp({ loginPage: SIGN_IN_PATH })],
+    plugins: [
+      // Better Auth's per-key limiter is off: by default it allows 10 requests a day, copied onto
+      // each key when it is made, and its window resets only after a whole window without a
+      // request, so a key in steady use stays blocked whatever the limit. Turning it off here
+      // covers keys already made too.
+      apiKey({ rateLimit: { enabled: false } }),
+      mcp({ loginPage: SIGN_IN_PATH }),
+    ],
   } satisfies BetterAuthOptions;
 }
 
