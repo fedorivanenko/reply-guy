@@ -50,6 +50,8 @@ export interface StatusResult {
   watching: Account[];
   interest: Interest | null;
   triage: TriageState;
+  /** How many browsers get notifications. */
+  notifications: { browsers: number };
   recentJobs: Job[];
 }
 

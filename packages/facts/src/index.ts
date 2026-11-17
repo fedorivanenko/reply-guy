@@ -314,6 +314,35 @@ export const inboxKind = defineKind({
     ),
 });
 
+/**
+ * A browser that asked for notifications, from props. Keyed by a digest of its push endpoint: one
+ * per browser, as many as you turn notifications on in.
+ */
+export const pushSubscriptionKind = defineKind({
+  name: "push.subscription",
+  version: 1,
+  label: "A browser that gets notifications",
+  value: z.object({
+    endpoint: z.string().url(),
+    keys: z.object({ p256dh: z.string().min(1), auth: z.string().min(1) }),
+    since: isoDate,
+  }),
+  freshness: "never",
+  digest: (v) => digestOf([v.endpoint, v.keys]),
+});
+
+/** The open posts already announced, so each is announced once. Keyed ME. */
+export const notifiedKind = defineKind({
+  name: "notified",
+  version: 1,
+  label: "Posts already announced",
+  value: z.object({ postIds: z.array(z.string()) }),
+  freshness: "never",
+  digest: digestOf,
+});
+
+export type PushSubscription = z.output<typeof pushSubscriptionKind.value>;
+export type Notified = z.output<typeof notifiedKind.value>;
 export type Watch = z.output<typeof watchKind.value>;
 export type Interest = z.output<typeof interestKind.value>;
 export type Outcome = z.output<typeof outcomeKind.value>;
@@ -333,4 +362,6 @@ export const KINDS = [
   verdictKind,
   inboxKind,
   skillActiveKind,
+  pushSubscriptionKind,
+  notifiedKind,
 ];

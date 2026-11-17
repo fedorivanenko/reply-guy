@@ -10,9 +10,11 @@ import {
   KINDS,
   labelKind,
   ME,
+  notifiedKind,
   outcomeKind,
   type Post,
   postKind,
+  pushSubscriptionKind,
   timelineKind,
   type Verdict,
   verdictKind,
@@ -20,16 +22,21 @@ import {
   watchKind,
 } from "@reply-guy/facts";
 import {
+  announcement,
   inbox,
   interestSet,
   labelRecord,
+  type NotifyPayload,
   newerId,
   outcomeRecord,
   postTriage,
+  pushNotify,
+  pushSubscribe,
   REV3,
   registry,
   type Services,
   skillCalibrate,
+  subscriptionKey,
   timelineRead,
   watchSet,
   type XPost,
@@ -174,8 +181,8 @@ const valuesOf = (
 // --- tests -----------------------------------------------------------------------------------
 
 describe("registry", () => {
-  it("holds the eight producers and builds timelines and verdicts", () => {
-    assert.equal(registry.producers.size, 8);
+  it("holds the ten producers and builds timelines and verdicts", () => {
+    assert.equal(registry.producers.size, 10);
     assert.equal(registry.builder("timeline")?.producer, "x.timeline.read");
     assert.equal(registry.builder("verdict")?.producer, "post.triage");
   });
@@ -998,5 +1005,120 @@ describe("outcome.record", () => {
         verdict: { score: 0.7, skill: "post.triage@2/rev3" },
       },
     ]);
+  });
+});
+
+describe("push.subscribe and push.notify", () => {
+  const sub = {
+    endpoint: "https://push.example.net/s/abc",
+    keys: { p256dh: "BPub", auth: "secret" },
+  };
+  const entry = (postId: string, text = `post ${postId}`) => ({
+    postId,
+    handle: "alice",
+    url: `https://x.com/alice/status/${postId}`,
+    text,
+    createdAt: hoursAgo(1),
+    author: null,
+    entities: null,
+    media: [],
+    quoted: null,
+    metrics: null,
+    score: 0.9,
+    kind: "give_view" as const,
+    why: "",
+    picked: false,
+  });
+  const inboxOf = (
+    pending: string[],
+    maybe: string[] = [],
+    filtered: string[] = [],
+  ) => ({
+    pending: pending.map((id) => entry(id)),
+    maybe: maybe.map((id) => entry(id)),
+    filtered: filtered.map((id) => entry(id)),
+  });
+  const notify = (
+    inbox: ReturnType<typeof inboxOf>,
+    seen: string[] | null,
+    subs = [sub],
+  ) =>
+    runProducer(pushNotify, {
+      input: {},
+      kinds: KINDS,
+      facts: [
+        factIn(inboxKind, ME, inbox),
+        ...subs.map((s) =>
+          factIn(pushSubscriptionKind, subscriptionKey(s.endpoint), {
+            ...s,
+            since: hoursAgo(1),
+          }),
+        ),
+      ],
+      previous: seen ? [factIn(notifiedKind, ME, { postIds: seen })] : [],
+      allowMissingReads: true,
+    });
+
+  it("keeps a browser's subscription under its endpoint, and drops it on unsubscribe", async () => {
+    const on = await runProducer(pushSubscribe, { input: sub, kinds: KINDS });
+    assert.deepEqual(
+      factsOf(on).map((f) => [
+        f.key,
+        (f.value as { endpoint: string }).endpoint,
+      ]),
+      [[subscriptionKey(sub.endpoint), sub.endpoint]],
+    );
+    const off = await runProducer(pushSubscribe, {
+      input: { endpoint: sub.endpoint, subscribed: false },
+      kinds: KINDS,
+    });
+    assert.deepEqual(factsOf(off), []);
+  });
+
+  it("only takes note on its first run: turning notifications on announces nothing old", async () => {
+    const result = await notify(inboxOf(["1", "2"]), null);
+    assert.equal(result.ok === true && result.effects.length, 0);
+    assert.deepEqual(valuesOf(result, notifiedKind), [{ postIds: ["1", "2"] }]);
+  });
+
+  it("announces all new posts in one notification, once", async () => {
+    const result = await notify(inboxOf(["1", "3"], ["4"], ["5", "6"]), [
+      "1",
+      "2",
+    ]);
+    assert.ok(result.ok === true);
+    if (result.ok !== true) return;
+    const [effect] = result.effects;
+    assert.deepEqual(effect?.deps, ["3", "4", "5", "6"]);
+    assert.deepEqual((effect?.payload as NotifyPayload).message, {
+      title: "4 new posts",
+      body: "1 to reply, 1 maybe, 2 filtered · @alice: post 3",
+      url: "/inbox",
+      tag: "reply-guy-inbox",
+    });
+    assert.deepEqual((effect?.payload as NotifyPayload).subscriptions, [sub]);
+    // Seen now: the next run with nothing new announces nothing.
+    const [seen] = valuesOf(result, notifiedKind) as { postIds: string[] }[];
+    const again = await notify(
+      inboxOf(["1", "3"], ["4"], ["5", "6"]),
+      seen?.postIds ?? [],
+    );
+    assert.equal(again.ok === true && again.effects.length, 0);
+  });
+
+  it("sends nothing with no browser to send to, but still takes note", async () => {
+    const result = await notify(inboxOf(["1", "3"]), ["1"], []);
+    assert.equal(result.ok === true && result.effects.length, 0);
+    assert.deepEqual(valuesOf(result, notifiedKind), [{ postIds: ["1", "3"] }]);
+  });
+
+  it("shortens a long post in the announcement", () => {
+    const long = "word ".repeat(40);
+    const message = announcement(
+      { pending: [entry("9", long)], maybe: [], filtered: [] },
+      new Set(["9"]),
+    );
+    assert.equal(message.title, "1 new post");
+    assert.ok(message.body.endsWith("…") && message.body.length < 140);
   });
 });

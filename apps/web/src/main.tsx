@@ -11,6 +11,7 @@ import {
 import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { signOut } from "./api.ts";
+import { registerServiceWorker } from "./push.ts";
 import { AccountsView, InboxView, InterestView, JobsView } from "./views.tsx";
 import "./styles.css";
 
@@ -91,6 +92,7 @@ const queries = new QueryClient({
 });
 
 async function start() {
+  registerServiceWorker();
   // In development, the dev panel's backend (live or mock) is in place before the first query.
   if (import.meta.env.DEV) (await import("./dev/DevPanel.tsx")).install();
   const el = document.getElementById("root");

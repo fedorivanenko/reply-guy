@@ -17,9 +17,15 @@
       "/mcp",
       "/sign-in",
       "/health",
+      "/push-key",
       "/.well-known/*"
     ]
   },
+  // Every 15 minutes, every space that watches accounts reads what is new (pullEverySpace). X bills
+  // per post returned, so a pull that finds nothing costs nothing.
+  "triggers": { "crons": ["*/15 * * * *"] },
+  // How push services can reach the sender: the site, not a person.
+  "vars": { "VAPID_SUBJECT": "https://reply-guy.fedor-studio.workers.dev" },
   // One database for everything: kbs's event log, facts and steps, every row keyed by space.
   // Migrations are generated: `pnpm db:schema` prints kbs's schema.
   "d1_databases": [

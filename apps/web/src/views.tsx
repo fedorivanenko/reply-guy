@@ -9,6 +9,7 @@ import {
   type Tab,
   UndoNotice,
 } from "./inbox/Inbox.tsx";
+import { type PushState, pushState, turnOff, turnOn } from "./push.ts";
 
 // The four views: what is worth replying to, who you watch, what you care about, what ran.
 
@@ -95,6 +96,65 @@ const DONE: Record<Action, string> = {
   worth_answering: "Moved to reply: the triage will learn from it.",
 };
 
+/** Turns browser notifications on or off for this browser: one per pull with new posts. */
+function NotifyButton() {
+  const [state, setState] = useState<PushState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    void pushState().then(setState);
+  }, []);
+  if (state === null) return null;
+  const toggle = async () => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await (state === "on" ? turnOff() : turnOn());
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+    setState(await pushState());
+    setBusy(false);
+  };
+  if (state === "unsupported")
+    return (
+      <span
+        className="note small"
+        title="On iPhone: Share → Add to Home Screen, then open reply-guy from there."
+      >
+        No notifications in this browser
+      </span>
+    );
+  if (state === "blocked")
+    return (
+      <span
+        className="note small"
+        title="Allow notifications for this site in the browser's settings."
+      >
+        Notifications blocked
+      </span>
+    );
+  return (
+    <span className="notify">
+      <button
+        type="button"
+        className="secondary"
+        aria-pressed={state === "on"}
+        disabled={busy}
+        onClick={() => void toggle()}
+        title={
+          state === "on"
+            ? "You get one notification per pull with new posts. Click to stop."
+            : "One notification per pull with new posts, every 15 minutes at most."
+        }
+      >
+        {busy ? "…" : state === "on" ? "Notifying" : "Notify me"}
+      </button>
+      {problem && <span className="problem small">{problem}</span>}
+    </span>
+  );
+}
+
 export function InboxView() {
   const inbox = useInbox();
   const status = useStatus();
@@ -146,7 +206,10 @@ export function InboxView() {
               : ""}
           </p>
         </div>
-        {watching > 0 && <PullButton label="Pull new posts" />}
+        <div className="triage-actions">
+          <NotifyButton />
+          {watching > 0 && <PullButton label="Pull new posts" />}
+        </div>
       </header>
       <Problem error={inbox.error ?? mark.error ?? unmark.error} />
       {inbox.isSuccess && items.length === 0 && (

@@ -11,15 +11,17 @@
     "test": "node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --project tsconfig.json && tsc --project tsconfig.test.json",
     "db:auth-schema": "node scripts/auth-sql.ts",
-    "user:create": "node scripts/create-user.ts"
+    "user:create": "node scripts/create-user.ts",
+    "vapid:keys": "node scripts/vapid-keys.ts"
   },
   "dependencies": {
     "@kbs/cloudflare": "workspace:*",
     "@kbs/engine": "workspace:*",
-    "@reply-guy/producers": "workspace:*",
     "@reply-guy/api": "workspace:*",
     "@reply-guy/auth": "workspace:*",
+    "@reply-guy/producers": "workspace:*",
     "@reply-guy/tool-model": "workspace:*",
+    "@reply-guy/tool-push": "workspace:*",
     "@reply-guy/tool-x": "workspace:*",
     "better-auth": "1.6.34"
   },

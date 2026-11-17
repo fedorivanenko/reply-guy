@@ -214,6 +214,37 @@ export const unmark = command({
   summarize: (r) => `Taken back (job ${r.jobId}).`,
 });
 
+/**
+ * Reads new posts in a space: every watched account, or one. The pull command's work, and the
+ * scheduled pull's: a scheduler is just another caller, as the system actor.
+ */
+export async function pullSpace(
+  engine: Engine<Services>,
+  spaceId: string,
+  actor: Actor,
+  handle?: string,
+): Promise<{ jobId: string | null; accounts: string[] }> {
+  const watches = (await engine.facts(spaceId, "watch")).map(
+    (f) => f.value as Watch,
+  );
+  const wanted = handle?.replace(/^@/, "").toLowerCase();
+  const chosen = wanted
+    ? watches.filter((w) => w.handle.toLowerCase() === wanted)
+    : watches;
+  if (wanted && chosen.length === 0)
+    throw new InputError("pull", [`handle: you are not watching @${wanted}`]);
+  if (chosen.length === 0) return { jobId: null, accounts: [] };
+  const { jobId } = await engine.trigger(
+    spaceId,
+    invalidate(
+      chosen.map((w) => ({ kind: "timeline", key: w.accountId })),
+      actor.kind === "system" ? actor.id : "pull",
+      actor,
+    ),
+  );
+  return { jobId, accounts: chosen.map((w) => w.handle) };
+}
+
 export const pull = command({
   name: "pull",
   description:
@@ -223,27 +254,8 @@ export const pull = command({
       .optional()
       .describe("One watched account; all when left out"),
   }),
-  run: async (ctx, p) => {
-    const watches = (await ctx.engine.facts(spaceOf(ctx.userId), "watch")).map(
-      (f) => f.value as Watch,
-    );
-    const wanted = p.handle?.replace(/^@/, "").toLowerCase();
-    const chosen = wanted
-      ? watches.filter((w) => w.handle.toLowerCase() === wanted)
-      : watches;
-    if (wanted && chosen.length === 0)
-      throw new InputError("pull", [`handle: you are not watching @${wanted}`]);
-    if (chosen.length === 0) return { jobId: null, accounts: [] };
-    const { jobId } = await ctx.engine.trigger(
-      spaceOf(ctx.userId),
-      invalidate(
-        chosen.map((w) => ({ kind: "timeline", key: w.accountId })),
-        "pull",
-        you(ctx.userId),
-      ),
-    );
-    return { jobId, accounts: chosen.map((w) => w.handle) };
-  },
+  run: (ctx, p) =>
+    pullSpace(ctx.engine, spaceOf(ctx.userId), you(ctx.userId), p.handle),
   summarize: (r) => {
     const accounts = r.accounts as string[];
     if (accounts.length === 0) return "Watching nobody yet: nothing to read.";
@@ -319,6 +331,10 @@ export const status = command({
     return {
       watching,
       interest,
+      // How many browsers get notifications.
+      notifications: {
+        browsers: (await ctx.engine.facts(space, "push.subscription")).length,
+      },
       // What the triage judges with: its revision, and the cut-off in use (tuned, or yours).
       triage: {
         skill: skillId(wording),
@@ -390,6 +406,38 @@ export const status = command({
 });
 
 /** Every command, in the order surfaces list them. */
+const pushKeys = z.object({
+  p256dh: z.string().min(1),
+  auth: z.string().min(1),
+});
+
+export const pushSubscribe = command({
+  name: "push_subscribe",
+  description:
+    "Turn on browser notifications for one browser: its push subscription, as the browser's PushManager gives it. One notification per pull with new posts.",
+  props: z.object({ endpoint: z.string().url(), keys: pushKeys }),
+  run: async (ctx, p) => ({
+    jobId: (await write(ctx, "push.subscribe", p)).jobId,
+  }),
+  summarize: () => "Notifications are on for this browser.",
+});
+
+export const pushUnsubscribe = command({
+  name: "push_unsubscribe",
+  description:
+    "Turn off browser notifications for one browser, by its push endpoint.",
+  props: z.object({ endpoint: z.string().url() }),
+  run: async (ctx, p) => ({
+    jobId: (
+      await write(ctx, "push.subscribe", {
+        endpoint: p.endpoint,
+        subscribed: false,
+      })
+    ).jobId,
+  }),
+  summarize: () => "Notifications are off for this browser.",
+});
+
 export const COMMANDS: Command[] = [
   watch,
   unwatch,
@@ -397,6 +445,8 @@ export const COMMANDS: Command[] = [
   inbox,
   mark,
   unmark,
+  pushSubscribe,
+  pushUnsubscribe,
   pull,
   status,
 ];

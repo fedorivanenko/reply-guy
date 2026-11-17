@@ -185,6 +185,28 @@ describe("JSON surface", () => {
     await call("mark", { postId: "101", action: "replied" });
 
     const status = await call("status");
+    // A browser turns notifications on, then off.
+    assert.deepEqual(status.body.notifications, { browsers: 0 });
+    const sub = {
+      endpoint: "https://push.example.net/s/abc",
+      keys: { p256dh: "BPub", auth: "secret" },
+    };
+    assert.equal((await call("push_subscribe", sub)).status, 200);
+    assert.deepEqual((await call("status")).body.notifications, {
+      browsers: 1,
+    });
+    assert.equal(
+      (await call("push_unsubscribe", { endpoint: sub.endpoint })).status,
+      200,
+    );
+    assert.deepEqual((await call("status")).body.notifications, {
+      browsers: 0,
+    });
+    assert.equal(
+      (await call("push_subscribe", { endpoint: "not a url", keys: sub.keys }))
+        .status,
+      400,
+    );
     // Nothing tuned yet: the triage asks with rev 3, at your threshold.
     assert.deepEqual(status.body.triage, {
       skill: "post.triage@2/rev3",
@@ -255,6 +277,8 @@ describe("MCP surface", () => {
         "inbox",
         "mark",
         "unmark",
+        "push_subscribe",
+        "push_unsubscribe",
         "pull",
         "status",
       ],

@@ -30,6 +30,7 @@ export interface DevSettings {
 }
 
 interface World {
+  browsers: number;
   accounts: Account[];
   interest: Interest | null;
   triage: TriageState;
@@ -179,6 +180,7 @@ function build(scenario: Scenario): World {
           tuned: true,
           why: "Tuned from 24 judgements: 0.60 → 0.65, agreeing on 21 instead of 19.",
         },
+        browsers: 0,
         accounts: [
           account("caidanwilliams", {
             posts: 20,
@@ -194,6 +196,7 @@ function build(scenario: Scenario): World {
     case "empty":
       return {
         triage: UNTUNED,
+        browsers: 0,
         accounts: [],
         interest: null,
         jobs: [],
@@ -203,6 +206,7 @@ function build(scenario: Scenario): World {
     case "busy":
       return {
         triage: UNTUNED,
+        browsers: 0,
         accounts: [
           account("ada_builds"),
           account("lin_dev"),
@@ -216,6 +220,7 @@ function build(scenario: Scenario): World {
     case "problems":
       return {
         triage: UNTUNED,
+        browsers: 0,
         accounts: [
           account("ada_builds", {
             lastPull: {
@@ -312,6 +317,7 @@ export function mockBackend(
     status: (): StatusResult => ({
       watching: world.accounts,
       interest: world.interest,
+      notifications: { browsers: world.browsers },
       triage: {
         ...world.triage,
         tuned: world.triage.tuned && !world.interest?.pinThreshold,
@@ -331,6 +337,17 @@ export function mockBackend(
           `mark ${String(p.action)}${p.reason ? ` (${String(p.reason)})` : ""}`,
         ),
       );
+      return { jobId: world.jobs[0]?.id };
+    },
+    // Notifications in mock mode: the browser really subscribes; the mock only counts it.
+    push_subscribe: () => {
+      world.browsers = 1;
+      world.jobs.unshift(job("push.subscribe"));
+      return { jobId: world.jobs[0]?.id };
+    },
+    push_unsubscribe: () => {
+      world.browsers = 0;
+      world.jobs.unshift(job("push.subscribe (off)"));
       return { jobId: world.jobs[0]?.id };
     },
     unmark: (p) => {
