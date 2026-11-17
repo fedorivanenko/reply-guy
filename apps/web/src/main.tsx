@@ -8,7 +8,7 @@ import {
   RouterProvider,
   redirect,
 } from "@tanstack/react-router";
-import { StrictMode } from "react";
+import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { signOut } from "./api.ts";
 import { AccountsView, InboxView, InterestView, JobsView } from "./views.tsx";
@@ -16,6 +16,11 @@ import "./styles.css";
 
 // reply-guy's dashboard: a single-page app on the worker's own origin. Four views over the same
 // commands MCP and scripts use; signed in by Better Auth's session cookie.
+
+// Development builds only: the floating dev panel that fills the dashboard with mock data.
+const DevPanel = import.meta.env.DEV
+  ? lazy(() => import("./dev/DevPanel.tsx"))
+  : null;
 
 function Layout() {
   return (
@@ -33,6 +38,11 @@ function Layout() {
       <main>
         <Outlet />
       </main>
+      {DevPanel && (
+        <Suspense fallback={null}>
+          <DevPanel />
+        </Suspense>
+      )}
     </div>
   );
 }
@@ -80,12 +90,17 @@ const queries = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true } },
 });
 
-const el = document.getElementById("root");
-if (el)
-  createRoot(el).render(
-    <StrictMode>
-      <QueryClientProvider client={queries}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>
-    </StrictMode>,
-  );
+async function start() {
+  // In development, the dev panel's backend (live or mock) is in place before the first query.
+  if (import.meta.env.DEV) (await import("./dev/DevPanel.tsx")).install();
+  const el = document.getElementById("root");
+  if (el)
+    createRoot(el).render(
+      <StrictMode>
+        <QueryClientProvider client={queries}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      </StrictMode>,
+    );
+}
+void start();

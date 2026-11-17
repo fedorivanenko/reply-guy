@@ -75,7 +75,16 @@ export function signIn(): never {
   throw new CommandError("Signing in", []);
 }
 
+type MockCall = (command: string, props: object) => Promise<unknown>;
+let mock: MockCall | null = null;
+
+/** Development only: the dev panel answers commands from mock data instead of the worker. */
+export function setMock(m: MockCall | null): void {
+  mock = m;
+}
+
 export async function call<T>(command: string, props: object = {}): Promise<T> {
+  if (import.meta.env.DEV && mock) return (await mock(command, props)) as T;
   const res = await fetch(`/api/${command}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
