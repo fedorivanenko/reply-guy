@@ -59,11 +59,77 @@ export const outcomeKind = defineKind({
 });
 
 const postType = z.enum(["original", "reply", "quote"]);
+const count = z.number().int().min(0);
 
-/** One post, as X gave it. Keyed by post id. */
+/** Who wrote a post, as X shows them: display name, avatar, verified badge. */
+export const postAuthor = z.object({
+  name: z.string().nullable(),
+  avatar: z.string().url().nullable(),
+  verified: z.boolean(),
+});
+
+/** Where the text has links, @mentions and #hashtags, in code points, as X counts them. */
+export const postEntities = z.object({
+  urls: z.array(
+    z.object({
+      start: count,
+      end: count,
+      url: z.string(),
+      expanded_url: z.string().nullable(),
+      display_url: z.string().nullable(),
+    }),
+  ),
+  mentions: z.array(
+    z.object({ start: count, end: count, username: z.string() }),
+  ),
+  hashtags: z.array(z.object({ start: count, end: count, tag: z.string() })),
+});
+
+/** A photo, or a video's or GIF's still. */
+export const postMedia = z.object({
+  type: z.string(),
+  url: z.string().url(),
+  width: count.nullable(),
+  height: count.nullable(),
+  alt: z.string().nullable(),
+});
+
+/** The post a quote quotes; `ownPost` when the author quotes themselves. */
+export const quotedPost = z.object({
+  id: z.string().nullable(),
+  author: z.string(),
+  ownPost: z.boolean(),
+  text: z.string(),
+  name: z.string().nullable(),
+  avatar: z.string().url().nullable(),
+  verified: z.boolean(),
+  createdAt: isoDate.nullable(),
+  entities: postEntities.nullable(),
+  media: z.array(postMedia),
+});
+
+/** As X counted them when the post was read; null where X gave none. */
+export const postMetrics = z.object({
+  replies: count,
+  reposts: count.nullable(),
+  likes: count,
+  views: count.nullable(),
+});
+
+export type PostAuthor = z.output<typeof postAuthor>;
+export type PostEntities = z.output<typeof postEntities>;
+export type PostMedia = z.output<typeof postMedia>;
+export type QuotedPost = z.output<typeof quotedPost>;
+export type PostMetrics = z.output<typeof postMetrics>;
+
+/**
+ * One post, as X gave it, with what it takes to show it as X does. Keyed by post id. A post read
+ * before post@3 has no author, entities or media, and its quote and counts lack the new fields:
+ * whatever reads one must cope.
+ */
 export const postKind = defineKind({
   name: "post",
-  version: 2,
+  version: 3,
   label: "A post from a watched account",
   value: z.object({
     id: z.string().min(1),
@@ -72,19 +138,12 @@ export const postKind = defineKind({
     url: z.string().url(),
     text: z.string(),
     type: postType,
-    /** The post it quotes, for a quote; `ownPost` when the author quotes themselves. */
-    quoted: z
-      .object({ author: z.string(), ownPost: z.boolean(), text: z.string() })
-      .nullable(),
+    author: postAuthor.nullable(),
+    entities: postEntities.nullable(),
+    media: z.array(postMedia),
+    quoted: quotedPost.nullable(),
     inReplyToId: z.string().nullable(),
-    /** As X counted them when the post was read; null when X gave none. */
-    metrics: z
-      .object({
-        replies: z.number().int().min(0),
-        likes: z.number().int().min(0),
-        views: z.number().int().min(0).nullable(),
-      })
-      .nullable(),
+    metrics: postMetrics.nullable(),
     createdAt: isoDate,
   }),
   freshness: "never",
@@ -141,27 +200,47 @@ export const verdictKind = defineKind({
   digest: (v) => digestOf([v.relevant, Math.round(v.score * 20), v.kind]),
 });
 
-const pendingPost = z.object({
+/** A post in the inbox: what it takes to show it as X does, and the triage's judgement of it. */
+const inboxPost = z.object({
   postId: z.string().min(1),
   handle: z.string().min(1),
   url: z.string().url(),
   text: z.string(),
   createdAt: isoDate,
+  author: postAuthor.nullable(),
+  entities: postEntities.nullable(),
+  media: z.array(postMedia),
+  quoted: quotedPost.nullable(),
+  metrics: postMetrics.nullable(),
   score: z.number().min(0).max(1),
   kind: replyKind.nullable(),
   why: z.string(),
 });
-export type PendingPost = z.output<typeof pendingPost>;
+export type InboxPost = z.output<typeof inboxPost>;
 
-/** The posts waiting for you, best first. Keyed ME. */
+/** How far under your threshold a post is "maybe" rather than filtered out. */
+export const MAYBE_BELOW = 0.15;
+
+/**
+ * The posts of the window you have not replied to or skipped, in three lists, best first: to reply
+ * (at or above your threshold), maybe (up to MAYBE_BELOW under it), and filtered (the rest). Keyed ME.
+ */
 export const inboxKind = defineKind({
   name: "inbox",
-  version: 2,
+  version: 3,
   label: "Posts waiting for a reply",
-  value: z.object({ pending: z.array(pendingPost) }),
+  value: z.object({
+    pending: z.array(inboxPost),
+    maybe: z.array(inboxPost),
+    filtered: z.array(inboxPost),
+  }),
   freshness: "never",
   digest: (v) =>
-    digestOf(v.pending.map((p) => [p.postId, p.score, p.kind, p.why])),
+    digestOf(
+      [v.pending, v.maybe, v.filtered].map((list) =>
+        list.map((p) => [p.postId, p.score, p.kind, p.why]),
+      ),
+    ),
 });
 
 export type Watch = z.output<typeof watchKind.value>;

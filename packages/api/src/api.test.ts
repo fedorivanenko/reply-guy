@@ -17,6 +17,9 @@ const POSTS: XPost[] = [
     id: "101",
     text: "my take on evals",
     type: "original",
+    author: null,
+    entities: null,
+    media: [],
     quoted: null,
     metrics: null,
     inReplyToId: null,
@@ -26,6 +29,9 @@ const POSTS: XPost[] = [
     id: "102",
     text: "lunch",
     type: "original",
+    author: null,
+    entities: null,
+    media: [],
     quoted: null,
     metrics: null,
     inReplyToId: null,
@@ -123,6 +129,11 @@ describe("JSON surface", () => {
     assert.deepEqual(
       (inbox.body.pending as { postId: string }[]).map((p) => p.postId),
       ["101"],
+    );
+    assert.deepEqual(inbox.body.maybe, []);
+    assert.deepEqual(
+      (inbox.body.filtered as { postId: string }[]).map((p) => p.postId),
+      ["102"],
     );
     assert.equal(inbox.body.judging, 0);
 

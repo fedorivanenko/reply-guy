@@ -133,17 +133,17 @@ function fictional(): Entry[] {
         why: k ? (WHY[k] ?? "") : "Not worth replying to.",
         author: {
           name: handle.replace("_", " "),
-          username: handle,
           avatar: null,
           verified: false,
         },
+        entities: null,
         media: [],
-        entities: {},
+        quoted: null,
         metrics: {
-          reply_count: 3 + i,
-          retweet_count: i,
-          like_count: 40 * (i + 1),
-          impression_count: 900 * (i + 1),
+          replies: 3 + i,
+          reposts: i,
+          likes: 40 * (i + 1),
+          views: 900 * (i + 1),
         },
       },
     };

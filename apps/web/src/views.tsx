@@ -31,23 +31,48 @@ function PullButton({ handle, label }: { handle?: string; label: string }) {
   );
 }
 
-/** An inbox entry, drawn as X draws it. Author, media and counts show when the post carries them. */
+/** An inbox entry, drawn as X draws it. A post read before post@3 shows without author or media. */
 function toItem(p: Pending, tab: Tab): InboxItem {
+  const q = p.quoted;
+  const counts = (m: Pending["metrics"]) =>
+    m && {
+      reply_count: m.replies,
+      retweet_count: m.reposts,
+      like_count: m.likes,
+      impression_count: m.views,
+    };
   return {
     post: {
       id: p.postId,
-      author: p.author ?? {
-        name: null,
+      author: {
+        name: p.author?.name ?? null,
         username: p.handle,
-        avatar: null,
-        verified: false,
+        avatar: p.author?.avatar ?? null,
+        verified: p.author?.verified ?? false,
       },
       createdAt: p.createdAt,
       text: p.text,
       entities: p.entities ?? {},
       media: p.media ?? [],
-      metrics: p.metrics ?? null,
-      ...(p.quoted ? { quoted: p.quoted } : {}),
+      metrics: counts(p.metrics),
+      ...(q
+        ? {
+            quoted: {
+              ...(q.id ? { id: q.id } : {}),
+              author: {
+                name: q.name ?? null,
+                username: q.author || null,
+                avatar: q.avatar ?? null,
+                verified: q.verified ?? false,
+              },
+              createdAt: q.createdAt ?? p.createdAt,
+              text: q.text,
+              entities: q.entities ?? {},
+              media: q.media ?? [],
+              metrics: null,
+            },
+          }
+        : {}),
     },
     p: p.score,
     kind: p.kind,

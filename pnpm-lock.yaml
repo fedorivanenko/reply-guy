@@ -384,6 +384,9 @@ importers:
 
   packages/tool-x:
     dependencies:
+      '@reply-guy/facts':
+        specifier: workspace:*
+        version: link:../facts
       '@reply-guy/producers':
         specifier: workspace:*
         version: link:../producers

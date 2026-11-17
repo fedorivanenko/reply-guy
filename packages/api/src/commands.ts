@@ -125,20 +125,29 @@ export const setInterest = command({
 export const inbox = command({
   name: "inbox",
   description:
-    "List the posts worth replying to, best first: who wrote them, the text, a link, how likely they are worth it, and the kind of reply that fits (give your view, ask about the craft, share your story, show up). Also says how many new posts are still being judged.",
+    "List the posts worth replying to, best first: who wrote them, the text, a link, how likely they are worth it, and the kind of reply that fits (give your view, ask about the craft, share your story, show up). Also lists the posts just under your threshold (maybe) and the rest (filtered), and says how many new posts are still being judged.",
   props: z.object({}),
   run: async (ctx) => {
-    const value = await currentValue<Inbox>(ctx, "inbox", ME);
+    // Partial: an inbox built before inbox@3 has no maybe or filtered list.
+    const value = await currentValue<Partial<Inbox>>(ctx, "inbox", ME);
     const pending = await ctx.engine.pending(spaceOf(ctx.userId));
     return {
       pending: value?.pending ?? [],
+      maybe: value?.maybe ?? [],
+      filtered: value?.filtered ?? [],
       judging: pending.filter((p) => p.producer === "post.triage").length,
     };
   },
   summarize: (r) => {
     const posts = r.pending as Inbox["pending"];
+    const maybe = r.maybe as Inbox["maybe"];
     const judging = r.judging as number;
-    const tail = judging ? ` ${judging} more still being judged.` : "";
+    const tail =
+      (maybe.length
+        ? ` ${maybe.length} more just under your threshold: ${maybe
+            .map((p) => `@${p.handle} ${p.url}`)
+            .join(", ")}.`
+        : "") + (judging ? ` ${judging} more still being judged.` : "");
     if (posts.length === 0) return `Nothing pending.${tail}`;
     const lines = posts.map(
       (p) =>

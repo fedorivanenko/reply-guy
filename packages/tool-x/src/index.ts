@@ -1,12 +1,14 @@
+import type { PostEntities, PostMedia } from "@reply-guy/facts";
 import type { XPost, XRead, XReader } from "@reply-guy/producers";
 
 // The XReader port on X API v2, with an app-only bearer token. Reads only.
 //
 // - findAccount: GET /2/users/by/username/:handle
 // - recentPosts: GET /2/users/:id/tweets, newest first, replies and reposts left out by X itself,
-//   the quoted post's text and author pulled in through the referenced_tweets expansions, a long
-//   post's full text through note_tweet, and X's public counts (replies, likes, views). Pages until
-//   it has `max` posts or X has no more.
+//   with what it takes to show a post as X does, in the same request: the author (name, avatar,
+//   verified), links, mentions and hashtags, photos and video stills, the quoted post with its own
+//   author and media, a long post's full text through note_tweet, and X's public counts. Pages
+//   until it has `max` posts or X has no more.
 //
 // X bills per post returned, so an empty read is free. A 429 is "not now": the run is retried when
 // X's rate-limit window resets (x-rate-limit-reset). A refused token is not retried.
@@ -36,6 +38,33 @@ const PAGE_MAX = 100;
 interface XUser {
   id: string;
   username: string;
+  name?: string;
+  profile_image_url?: string;
+  verified?: boolean;
+  /** "blue", "business", "government" or "none": the check X shows today. */
+  verified_type?: string;
+}
+
+interface XEntities {
+  urls?: {
+    start: number;
+    end: number;
+    url: string;
+    expanded_url?: string;
+    display_url?: string;
+  }[];
+  mentions?: { start: number; end: number; username: string }[];
+  hashtags?: { start: number; end: number; tag: string }[];
+}
+
+interface XMediaItem {
+  media_key: string;
+  type: string;
+  url?: string;
+  preview_image_url?: string;
+  width?: number;
+  height?: number;
+  alt_text?: string;
 }
 
 interface XTweet {
@@ -43,9 +72,12 @@ interface XTweet {
   text: string;
   created_at: string;
   author_id?: string;
-  note_tweet?: { text: string };
+  note_tweet?: { text: string; entities?: XEntities };
+  entities?: XEntities;
+  attachments?: { media_keys?: string[] };
   public_metrics?: {
     reply_count?: number;
+    retweet_count?: number;
     like_count?: number;
     impression_count?: number;
   };
@@ -57,7 +89,7 @@ interface XTweet {
 
 interface XPage {
   data?: XTweet[];
-  includes?: { tweets?: XTweet[]; users?: XUser[] };
+  includes?: { tweets?: XTweet[]; users?: XUser[]; media?: XMediaItem[] };
   meta?: { next_token?: string; result_count?: number };
   errors?: { title?: string; detail?: string }[];
   /** A problem answer (RFC 7807), as X sends for 402 and other refusals. */
@@ -145,9 +177,12 @@ export function xReader(options: XReaderOptions): XReader {
           ),
           exclude: "replies,retweets",
           "tweet.fields":
-            "created_at,referenced_tweets,note_tweet,public_metrics,author_id",
-          expansions: "referenced_tweets.id,referenced_tweets.id.author_id",
-          "user.fields": "username",
+            "created_at,referenced_tweets,note_tweet,public_metrics,author_id,entities,attachments",
+          expansions:
+            "author_id,attachments.media_keys,referenced_tweets.id,referenced_tweets.id.author_id,referenced_tweets.id.attachments.media_keys",
+          "user.fields":
+            "username,name,profile_image_url,verified,verified_type",
+          "media.fields": "type,url,preview_image_url,width,height,alt_text",
           start_time: startTime,
         };
         if (sinceId) params.since_id = sinceId;
@@ -158,13 +193,14 @@ export function xReader(options: XReaderOptions): XReader {
         );
         if (!r.ok) return r;
         const page = (r.body ?? {}) as XPage;
-        const quoted = new Map(
-          (page.includes?.tweets ?? []).map((t) => [t.id, t]),
-        );
-        const users = new Map(
-          (page.includes?.users ?? []).map((u) => [u.id, u.username]),
-        );
-        for (const t of page.data ?? []) posts.push(toPost(t, quoted, users));
+        const included: Included = {
+          tweets: new Map((page.includes?.tweets ?? []).map((t) => [t.id, t])),
+          users: new Map((page.includes?.users ?? []).map((u) => [u.id, u])),
+          media: new Map(
+            (page.includes?.media ?? []).map((m) => [m.media_key, m]),
+          ),
+        };
+        for (const t of page.data ?? []) posts.push(toPost(t, included));
         token = page.meta?.next_token;
       } while (token && posts.length < max);
       return { ok: true, value: posts.slice(0, max) };
@@ -172,31 +208,104 @@ export function xReader(options: XReaderOptions): XReader {
   };
 }
 
-function toPost(
-  t: XTweet,
-  included: Map<string, XTweet>,
-  users: Map<string, string>,
-): XPost {
+interface Included {
+  tweets: Map<string, XTweet>;
+  users: Map<string, XUser>;
+  media: Map<string, XMediaItem>;
+}
+
+/** Whether X shows a check by the name: the legacy flag, or any verified_type but "none". */
+const checked = (u: XUser | undefined) =>
+  (u?.verified ?? false) ||
+  (u?.verified_type !== undefined && u.verified_type !== "none");
+
+/** X's small avatar is 48px; "_bigger" is the 73px one, sharp at 40px on a dense screen. */
+const avatarOf = (u: XUser | undefined) =>
+  u?.profile_image_url?.replace("_normal.", "_bigger.") ?? null;
+
+function entitiesOf(t: XTweet): PostEntities | null {
+  const e = t.note_tweet ? t.note_tweet.entities : t.entities;
+  if (!e) return null;
+  return {
+    urls: (e.urls ?? []).map((u) => ({
+      start: u.start,
+      end: u.end,
+      url: u.url,
+      expanded_url: u.expanded_url ?? null,
+      display_url: u.display_url ?? null,
+    })),
+    mentions: (e.mentions ?? []).map((m) => ({
+      start: m.start,
+      end: m.end,
+      username: m.username,
+    })),
+    hashtags: (e.hashtags ?? []).map((h) => ({
+      start: h.start,
+      end: h.end,
+      tag: h.tag,
+    })),
+  };
+}
+
+function mediaOf(t: XTweet, media: Map<string, XMediaItem>): PostMedia[] {
+  return (t.attachments?.media_keys ?? []).flatMap((k) => {
+    const m = media.get(k);
+    const url = m?.url ?? m?.preview_image_url;
+    if (!m || !url) return [];
+    return [
+      {
+        type: m.type,
+        url,
+        width: m.width ?? null,
+        height: m.height ?? null,
+        alt: m.alt_text ?? null,
+      },
+    ];
+  });
+}
+
+function toPost(t: XTweet, inc: Included): XPost {
   const refs = t.referenced_tweets ?? [];
   const quote = refs.find((r) => r.type === "quoted");
   const reply = refs.find((r) => r.type === "replied_to");
   const repost = refs.find((r) => r.type === "retweeted");
-  const quotedTweet = quote ? included.get(quote.id) : undefined;
+  const q = quote ? inc.tweets.get(quote.id) : undefined;
+  const author = t.author_id ? inc.users.get(t.author_id) : undefined;
+  const qAuthor = q?.author_id ? inc.users.get(q.author_id) : undefined;
   return {
     id: t.id,
     text: t.note_tweet?.text ?? t.text,
     type: repost ? "repost" : reply ? "reply" : quote ? "quote" : "original",
-    quoted: quotedTweet
+    author: author
       ? {
-          author:
-            (quotedTweet.author_id && users.get(quotedTweet.author_id)) ?? "",
-          text: quotedTweet.note_tweet?.text ?? quotedTweet.text,
+          name: author.name ?? null,
+          avatar: avatarOf(author),
+          verified: checked(author),
+        }
+      : null,
+    entities: entitiesOf(t),
+    media: mediaOf(t, inc.media),
+    quoted: q
+      ? {
+          id: q.id,
+          author: qAuthor?.username ?? "",
+          text: q.note_tweet?.text ?? q.text,
+          name: qAuthor?.name ?? null,
+          avatar: avatarOf(qAuthor),
+          verified: checked(qAuthor),
+          createdAt:
+            q.created_at && !Number.isNaN(Date.parse(q.created_at))
+              ? q.created_at
+              : null,
+          entities: entitiesOf(q),
+          media: mediaOf(q, inc.media),
         }
       : null,
     inReplyToId: reply?.id ?? null,
     metrics: t.public_metrics
       ? {
           replies: t.public_metrics.reply_count ?? 0,
+          reposts: t.public_metrics.retweet_count ?? null,
           likes: t.public_metrics.like_count ?? 0,
           views: t.public_metrics.impression_count ?? null,
         }

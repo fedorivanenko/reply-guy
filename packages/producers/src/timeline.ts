@@ -10,6 +10,51 @@ import {
 import { z } from "zod";
 import { define, whenXFailed } from "./services.ts";
 
+/**
+ * A post as post@3 has it, whatever version recorded it: one read before post@3 has no author,
+ * entities or media, and its quote and counts lack the fields added then.
+ */
+export function upgradePost(p: Post): Post {
+  const old = p as Partial<Post> & Post;
+  const q = old.quoted as
+    | (Partial<NonNullable<Post["quoted"]>> & {
+        author: string;
+        ownPost: boolean;
+        text: string;
+      })
+    | null;
+  const m = old.metrics as
+    | (Partial<NonNullable<Post["metrics"]>> & {
+        replies: number;
+        likes: number;
+      })
+    | null;
+  return {
+    ...p,
+    author: old.author ?? null,
+    entities: old.entities ?? null,
+    media: old.media ?? [],
+    quoted: q && {
+      id: q.id ?? null,
+      author: q.author,
+      ownPost: q.ownPost,
+      text: q.text,
+      name: q.name ?? null,
+      avatar: q.avatar ?? null,
+      verified: q.verified ?? false,
+      createdAt: q.createdAt ?? null,
+      entities: q.entities ?? null,
+      media: q.media ?? [],
+    },
+    metrics: m && {
+      replies: m.replies,
+      reposts: m.reposts ?? null,
+      likes: m.likes,
+      views: m.views ?? null,
+    },
+  };
+}
+
 /** At most this many posts per read; a busier account is read again on its next tick. */
 export const READ_MAX = 100;
 
@@ -29,7 +74,7 @@ export function newerId(a: string | null, b: string | null): string | null {
  */
 export const timelineRead = define({
   name: "x.timeline.read",
-  version: 2,
+  version: 3,
   label: "Read an account's new posts",
   description: `Reads a watched account's posts since the last read, and records its timeline and each post of the last ${WINDOW_HOURS}h since the watch began (reposts left out).`,
   input: z.object({ accountId: z.string().min(1) }),
@@ -54,7 +99,7 @@ export const timelineRead = define({
       | undefined;
     const kept = previous
       .filter((f) => isOf(f, postKind))
-      .map((f) => f.value as Post);
+      .map((f) => upgradePost(f.value as Post));
 
     const read = await services.x.recentPosts({
       accountId: input.accountId,
@@ -76,10 +121,12 @@ export const timelineRead = define({
         url: `https://x.com/${watch.handle}/status/${p.id}`,
         text: p.text,
         type: p.type,
+        author: p.author,
+        entities: p.entities,
+        media: p.media,
         quoted: p.quoted && {
-          author: p.quoted.author,
+          ...p.quoted,
           ownPost: p.quoted.author.toLowerCase() === watch.handle.toLowerCase(),
-          text: p.quoted.text,
         },
         metrics: p.metrics,
         inReplyToId: p.inReplyToId,

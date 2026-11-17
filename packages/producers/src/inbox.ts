@@ -1,9 +1,11 @@
 import { answers, EVERY, type FactRef, kindId, newFact, ref } from "@kbs/core";
 import {
+  type InboxPost,
   inboxKind,
+  interestKind,
+  MAYBE_BELOW,
   ME,
   outcomeKind,
-  type PendingPost,
   postKind,
   timelineKind,
   verdictKind,
@@ -12,6 +14,7 @@ import {
 } from "@reply-guy/facts";
 import { z } from "zod";
 import { define } from "./services.ts";
+import { upgradePost } from "./timeline.ts";
 
 /**
  * The posts waiting for you. Standing: built whenever what it reads changes. It is also what drives
@@ -20,9 +23,9 @@ import { define } from "./services.ts";
  */
 export const inbox = define({
   name: "inbox",
-  version: 2,
+  version: 3,
   label: "Posts waiting for a reply",
-  description: `Lists the posts of the last ${WINDOW_HOURS}h that are relevant and that you have not replied to or skipped, best first.`,
+  description: `Lists the posts of the last ${WINDOW_HOURS}h that you have not replied to or skipped, best first: the relevant ones, the ones up to ${MAYBE_BELOW} under your threshold, and the rest.`,
   input: z.object({}),
   produces: [kindId(inboxKind)],
   source: () => "inbox|me",
@@ -30,6 +33,7 @@ export const inbox = define({
     ref(watchKind, EVERY),
     ref(postKind, EVERY),
     ref(outcomeKind, EVERY),
+    ref(interestKind, ME),
   ],
   standing: true,
   mode: "inline",
@@ -54,26 +58,44 @@ export const inbox = define({
     ].filter((r) => !has(r) && !givenUp(r));
     if (missing.length > 0) return { ok: "missing", missing };
 
-    const pending: PendingPost[] = [];
-    for (const { key, value: post } of posts) {
+    const threshold = get(interestKind, ME)?.threshold ?? 1;
+    const lists = {
+      pending: [] as InboxPost[],
+      maybe: [] as InboxPost[],
+      filtered: [] as InboxPost[],
+    };
+    for (const { key, value } of posts) {
       if (done.has(key)) continue;
       const verdict = get(verdictKind, key);
-      if (!verdict?.relevant) continue;
-      pending.push({
+      if (!verdict) continue;
+      const post = upgradePost(value);
+      const list = verdict.relevant
+        ? lists.pending
+        : verdict.score >= threshold - MAYBE_BELOW
+          ? lists.maybe
+          : lists.filtered;
+      list.push({
         postId: key,
         handle: post.handle,
         url: post.url,
         text: post.text,
         createdAt: post.createdAt,
+        author: post.author,
+        entities: post.entities,
+        media: post.media,
+        quoted: post.quoted,
+        metrics: post.metrics,
         score: verdict.score,
         kind: verdict.kind,
         why: verdict.why,
       });
     }
-    pending.sort(
-      (a, b) =>
-        b.score - a.score || Date.parse(b.createdAt) - Date.parse(a.createdAt),
-    );
-    return { ok: true, facts: [newFact(inboxKind, ME, { pending }, now)] };
+    for (const list of Object.values(lists))
+      list.sort(
+        (a, b) =>
+          b.score - a.score ||
+          Date.parse(b.createdAt) - Date.parse(a.createdAt),
+      );
+    return { ok: true, facts: [newFact(inboxKind, ME, lists, now)] };
   },
 });

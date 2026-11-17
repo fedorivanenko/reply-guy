@@ -1,30 +1,12 @@
 import type { Inbox, Interest } from "@reply-guy/facts";
-import type { XAuthor, XEntities, XMedia, XPostView } from "./x/PostCard.tsx";
 
 // The worker's commands, as the dashboard calls them: POST /api/<command> with the props as JSON,
 // signed in by the session cookie. A 401 sends you to the sign-in page and back.
 
-/**
- * How X shows a post: author, media, links, counts, the quoted post. Optional: the worker does not
- * send them yet (they come with the richer post fact); the dev panel's mock data does.
- */
-export interface PostDetails {
-  author?: XAuthor;
-  media?: XMedia[];
-  entities?: XEntities;
-  metrics?: XPostView["metrics"];
-  quoted?: XPostView["quoted"];
-}
+export type Pending = Inbox["pending"][number];
 
-export type Pending = Inbox["pending"][number] & PostDetails;
-
-export interface InboxResult {
-  pending: Pending[];
-  judging: number;
-  /** Just under your threshold, and judged not worth it: not sent by the worker yet. */
-  maybe?: Pending[];
-  filtered?: Pending[];
-}
+/** The inbox's three lists (to reply, maybe, filtered), and how many posts are still being judged. */
+export type InboxResult = Inbox & { judging: number };
 
 export interface Account {
   handle: string;

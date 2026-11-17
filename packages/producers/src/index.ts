@@ -9,7 +9,7 @@ import { postTriage } from "./triage.ts";
 export { inbox } from "./inbox.ts";
 export { interestSet, outcomeRecord, watchSet } from "./inputs.ts";
 export * from "./services.ts";
-export { newerId, READ_MAX, timelineRead } from "./timeline.ts";
+export { newerId, READ_MAX, timelineRead, upgradePost } from "./timeline.ts";
 export { KIND_WHY, postTriage } from "./triage.ts";
 
 /** Every kind and producer reply-guy has, and how the engine builds a missing fact. */

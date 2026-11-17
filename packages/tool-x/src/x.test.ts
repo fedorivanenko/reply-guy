@@ -119,9 +119,11 @@ describe("recentPosts", () => {
       max_results: "100",
       exclude: "replies,retweets",
       "tweet.fields":
-        "created_at,referenced_tweets,note_tweet,public_metrics,author_id",
-      expansions: "referenced_tweets.id,referenced_tweets.id.author_id",
-      "user.fields": "username",
+        "created_at,referenced_tweets,note_tweet,public_metrics,author_id,entities,attachments",
+      expansions:
+        "author_id,attachments.media_keys,referenced_tweets.id,referenced_tweets.id.author_id,referenced_tweets.id.attachments.media_keys",
+      "user.fields": "username,name,profile_image_url,verified,verified_type",
+      "media.fields": "type,url,preview_image_url,width,height,alt_text",
       start_time: "2026-01-01T00:00:00.000Z",
     });
     assert.deepEqual(read, {
@@ -131,19 +133,183 @@ describe("recentPosts", () => {
           id: "103",
           text: "the whole long post",
           type: "original",
+          author: null,
+          entities: null,
+          media: [],
           quoted: null,
           inReplyToId: null,
-          metrics: { replies: 2, likes: 5, views: 300 },
+          metrics: { replies: 2, reposts: null, likes: 5, views: 300 },
           createdAt: "2026-01-01T03:00:00.000Z",
         },
         {
           id: "102",
           text: "look at this",
           type: "quote",
-          quoted: { author: "bob", text: "the quoted one" },
+          author: null,
+          entities: null,
+          media: [],
+          quoted: {
+            id: "9",
+            author: "bob",
+            text: "the quoted one",
+            name: null,
+            avatar: null,
+            verified: false,
+            createdAt: null,
+            entities: null,
+            media: [],
+          },
           inReplyToId: null,
           metrics: null,
           createdAt: "2026-01-01T02:00:00.000Z",
+        },
+      ],
+    });
+  });
+
+  it("reads what it takes to show a post as X does: author, links, media, the quote's own", async () => {
+    const { reader } = fakeX([
+      {
+        status: 200,
+        body: {
+          data: [
+            {
+              id: "102",
+              text: "see https://t.co/a #evals https://t.co/m",
+              author_id: "1",
+              created_at: "2026-01-01T02:00:00.000Z",
+              entities: {
+                urls: [
+                  {
+                    start: 4,
+                    end: 20,
+                    url: "https://t.co/a",
+                    expanded_url: "https://example.com/a",
+                    display_url: "example.com/a",
+                  },
+                ],
+                hashtags: [{ start: 21, end: 27, tag: "evals" }],
+              },
+              attachments: { media_keys: ["3_1", "missing"] },
+              public_metrics: {
+                reply_count: 1,
+                retweet_count: 4,
+                like_count: 9,
+                impression_count: 50,
+              },
+              referenced_tweets: [{ type: "quoted", id: "9" }],
+            },
+          ],
+          includes: {
+            tweets: [
+              {
+                id: "9",
+                text: "a long one",
+                note_tweet: {
+                  text: "a long one, whole",
+                  entities: {
+                    mentions: [{ start: 0, end: 4, username: "amy" }],
+                  },
+                },
+                created_at: "2026-01-01T01:00:00.000Z",
+                author_id: "7",
+                attachments: { media_keys: ["7_2"] },
+              },
+            ],
+            users: [
+              {
+                id: "1",
+                username: "alice",
+                name: "Alice",
+                profile_image_url: "https://pbs.twimg.com/a_normal.jpg",
+                verified: true,
+              },
+              {
+                id: "7",
+                username: "bob",
+                name: "Bob",
+                verified: false,
+                verified_type: "blue",
+              },
+            ],
+            media: [
+              {
+                media_key: "3_1",
+                type: "photo",
+                url: "https://pbs.twimg.com/p.jpg",
+                width: 4,
+                height: 3,
+                alt_text: "a chart",
+              },
+              {
+                media_key: "7_2",
+                type: "video",
+                preview_image_url: "https://pbs.twimg.com/v.jpg",
+                width: 16,
+                height: 9,
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    const read = await reader.recentPosts(query);
+    assert.equal(read.ok, true);
+    if (!read.ok) return;
+    const [p] = read.value;
+    assert.deepEqual(p?.author, {
+      name: "Alice",
+      avatar: "https://pbs.twimg.com/a_bigger.jpg",
+      verified: true,
+    });
+    assert.deepEqual(p?.entities, {
+      urls: [
+        {
+          start: 4,
+          end: 20,
+          url: "https://t.co/a",
+          expanded_url: "https://example.com/a",
+          display_url: "example.com/a",
+        },
+      ],
+      mentions: [],
+      hashtags: [{ start: 21, end: 27, tag: "evals" }],
+    });
+    assert.deepEqual(p?.media, [
+      {
+        type: "photo",
+        url: "https://pbs.twimg.com/p.jpg",
+        width: 4,
+        height: 3,
+        alt: "a chart",
+      },
+    ]);
+    assert.deepEqual(p?.metrics, {
+      replies: 1,
+      reposts: 4,
+      likes: 9,
+      views: 50,
+    });
+    assert.deepEqual(p?.quoted, {
+      id: "9",
+      author: "bob",
+      text: "a long one, whole",
+      name: "Bob",
+      avatar: null,
+      verified: true,
+      createdAt: "2026-01-01T01:00:00.000Z",
+      entities: {
+        urls: [],
+        mentions: [{ start: 0, end: 4, username: "amy" }],
+        hashtags: [],
+      },
+      media: [
+        {
+          type: "video",
+          url: "https://pbs.twimg.com/v.jpg",
+          width: 16,
+          height: 9,
+          alt: null,
         },
       ],
     });

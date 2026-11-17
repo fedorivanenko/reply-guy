@@ -1,5 +1,12 @@
 import { defineProducer, type Produced, type Producer } from "@kbs/core";
-import type { Interest, Post, ReplyKind } from "@reply-guy/facts";
+import type {
+  Interest,
+  Post,
+  PostAuthor,
+  PostEntities,
+  PostMedia,
+  ReplyKind,
+} from "@reply-guy/facts";
 import type { z } from "zod";
 
 // What producers may use of the outside world, as ports. tool-x and tool-model implement them; tests
@@ -19,12 +26,34 @@ export interface XPost {
   id: string;
   text: string;
   type: "original" | "reply" | "quote" | "repost";
-  /** The post it quotes: its author's handle and its text. */
-  quoted: { author: string; text: string } | null;
+  /** Who wrote it, as X shows them; null when X sent no author. */
+  author: PostAuthor | null;
+  entities: PostEntities | null;
+  media: PostMedia[];
+  /** The post it quotes, as X shows it. */
+  quoted: XQuoted | null;
   inReplyToId: string | null;
-  /** X's public counts when read; views may be missing. */
-  metrics: { replies: number; likes: number; views: number | null } | null;
+  /** X's public counts when read; reposts and views may be missing. */
+  metrics: {
+    replies: number;
+    reposts: number | null;
+    likes: number;
+    views: number | null;
+  } | null;
   createdAt: string;
+}
+
+export interface XQuoted {
+  id: string;
+  /** Its author's handle; "" when X sent no author. */
+  author: string;
+  text: string;
+  name: string | null;
+  avatar: string | null;
+  verified: boolean;
+  createdAt: string | null;
+  entities: PostEntities | null;
+  media: PostMedia[];
 }
 
 export interface XReader {

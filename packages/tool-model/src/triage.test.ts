@@ -17,9 +17,24 @@ const post: Post = {
   url: "https://x.com/alice/status/1",
   text: "shipping a renderer",
   type: "quote",
-  quoted: { author: "alice", ownPost: true, text: "earlier post" },
+  // The display fields are here so the test shows they never reach Jev.
+  author: { name: "Alice", avatar: null, verified: true },
+  entities: null,
+  media: [],
+  quoted: {
+    id: "0",
+    author: "alice",
+    ownPost: true,
+    text: "earlier post",
+    name: "Alice",
+    avatar: null,
+    verified: true,
+    createdAt: null,
+    entities: null,
+    media: [],
+  },
   inReplyToId: null,
-  metrics: { replies: 1, likes: 4, views: 90 },
+  metrics: { replies: 1, reposts: 7, likes: 4, views: 90 },
   createdAt: "2026-01-01T00:00:00.000Z",
 };
 const interest: Interest = {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { factIn, factsOf, runProducer, TEST_NOW } from "@kbs/testing";
 import {
+  type Inbox,
   type Interest,
   inboxKind,
   interestKind,
@@ -27,6 +28,7 @@ import {
   timelineRead,
   watchSet,
   type XPost,
+  type XQuoted,
   type XRead,
 } from "./index.ts";
 
@@ -108,9 +110,12 @@ const xPost = (id: string, h: number, over: Partial<XPost> = {}): XPost => ({
   id,
   text: `post ${id}`,
   type: "original",
+  author: null,
+  entities: null,
+  media: [],
   quoted: null,
   inReplyToId: null,
-  metrics: { replies: 1, likes: 2, views: 30 },
+  metrics: { replies: 1, reposts: 0, likes: 2, views: 30 },
   createdAt: hoursAgo(h),
   ...over,
 });
@@ -122,10 +127,25 @@ const post = (id: string, h: number): Post => ({
   url: `https://x.com/alice/status/${id}`,
   text: `post ${id}`,
   type: "original",
+  author: null,
+  entities: null,
+  media: [],
   quoted: null,
   inReplyToId: null,
-  metrics: { replies: 1, likes: 2, views: 30 },
+  metrics: { replies: 1, reposts: 0, likes: 2, views: 30 },
   createdAt: hoursAgo(h),
+});
+
+const quoted = (author: string, text: string): XQuoted => ({
+  id: `q-${author}`,
+  author,
+  text,
+  name: null,
+  avatar: null,
+  verified: false,
+  createdAt: null,
+  entities: null,
+  media: [],
 });
 
 const interest: Interest = {
@@ -307,12 +327,12 @@ describe("x.timeline.read", () => {
         value: [
           xPost("102", 1, {
             type: "quote",
-            quoted: { author: "Alice", text: "my earlier post" },
-            metrics: { replies: 3, likes: 9, views: null },
+            quoted: quoted("Alice", "my earlier post"),
+            metrics: { replies: 3, reposts: null, likes: 9, views: null },
           }),
           xPost("101", 2, {
             type: "quote",
-            quoted: { author: "bob", text: "someone else" },
+            quoted: quoted("bob", "someone else"),
           }),
         ],
       },
@@ -325,15 +345,110 @@ describe("x.timeline.read", () => {
     });
     const posts = valuesOf(result, postKind) as Post[];
     assert.deepEqual(
-      posts.map((p) => [p.id, p.quoted, p.metrics?.views]),
+      posts.map((p) => [
+        p.id,
+        p.quoted?.author,
+        p.quoted?.ownPost,
+        p.metrics?.views,
+      ]),
       [
-        [
-          "102",
-          { author: "Alice", ownPost: true, text: "my earlier post" },
-          null,
-        ],
-        ["101", { author: "bob", ownPost: false, text: "someone else" }, 30],
+        ["102", "Alice", true, null],
+        ["101", "bob", false, 30],
       ],
+    );
+    assert.deepEqual(posts[0]?.quoted, {
+      ...quoted("Alice", "my earlier post"),
+      ownPost: true,
+    });
+  });
+
+  it("keeps what it takes to show a post as X does", async () => {
+    const author = {
+      name: "Alice A.",
+      avatar: "https://pbs.twimg.com/a_bigger.jpg",
+      verified: true,
+    };
+    const media = [
+      {
+        type: "photo",
+        url: "https://pbs.twimg.com/m.jpg",
+        width: 4,
+        height: 3,
+        alt: null,
+      },
+    ];
+    const entities = {
+      urls: [
+        {
+          start: 0,
+          end: 5,
+          url: "https://t.co/x",
+          expanded_url: "https://example.com",
+          display_url: "example.com",
+        },
+      ],
+      mentions: [],
+      hashtags: [{ start: 6, end: 10, tag: "evals" }],
+    };
+    const { services } = fakeServices({
+      posts: {
+        ok: true,
+        value: [xPost("102", 1, { author, media, entities })],
+      },
+    });
+    const result = await runProducer(timelineRead, {
+      input: { accountId: "42" },
+      kinds: KINDS,
+      services,
+      facts: [factIn(watchKind, "42", watch())],
+    });
+    const [p] = valuesOf(result, postKind) as Post[];
+    assert.deepEqual(
+      [p?.author, p?.media, p?.entities],
+      [author, media, entities],
+    );
+  });
+
+  it("re-records a post read before post@3 in the new shape", async () => {
+    const { services } = fakeServices({ posts: { ok: true, value: [] } });
+    const old = {
+      id: "102",
+      accountId: "42",
+      handle: "alice",
+      url: "https://x.com/alice/status/102",
+      text: "post 102",
+      type: "quote",
+      quoted: { author: "bob", ownPost: false, text: "earlier" },
+      inReplyToId: null,
+      metrics: { replies: 1, likes: 2, views: 30 },
+      createdAt: hoursAgo(2),
+    } as unknown as Post;
+    const result = await runProducer(timelineRead, {
+      input: { accountId: "42" },
+      kinds: KINDS,
+      services,
+      facts: [factIn(watchKind, "42", watch())],
+      previous: [
+        factIn(timelineKind, "42", {
+          accountId: "42",
+          newestId: "102",
+          posts: [],
+        }),
+        factIn(postKind, "102", old),
+      ],
+    });
+    assert.equal(result.ok, true);
+    const [p] = valuesOf(result, postKind) as Post[];
+    assert.deepEqual(
+      [
+        p?.author,
+        p?.entities,
+        p?.media,
+        p?.metrics?.reposts,
+        p?.quoted?.media,
+        p?.quoted?.id,
+      ],
+      [null, null, [], null, [], null],
     );
   });
 
@@ -464,6 +579,7 @@ describe("inbox", () => {
       kinds: KINDS,
       facts: [
         factIn(watchKind, "42", watch()),
+        factIn(interestKind, ME, interest),
         factIn(postKind, "101", post("101", 3)),
         factIn(postKind, "102", post("102", 2)),
         factIn(outcomeKind, "101", { action: "replied" }),
@@ -484,6 +600,7 @@ describe("inbox", () => {
       kinds: KINDS,
       facts: [
         factIn(watchKind, "42", watch()),
+        factIn(interestKind, ME, interest),
         factIn(timelineKind, "42", {
           accountId: "42",
           newestId: "104",
@@ -514,6 +631,7 @@ describe("inbox", () => {
       kinds: KINDS,
       facts: [
         factIn(watchKind, "42", watch()),
+        factIn(interestKind, ME, interest),
         factIn(timelineKind, "42", {
           accountId: "42",
           newestId: "102",
@@ -523,6 +641,41 @@ describe("inbox", () => {
       ],
       named: [{ kind: "verdict", key: "102" }],
     });
-    assert.deepEqual(valuesOf(result, inboxKind), [{ pending: [] }]);
+    assert.deepEqual(valuesOf(result, inboxKind), [
+      { pending: [], maybe: [], filtered: [] },
+    ]);
+  });
+
+  it("splits what is not relevant into maybe (up to 0.15 under the threshold) and filtered", async () => {
+    const result = await runProducer(inbox, {
+      input: {},
+      kinds: KINDS,
+      facts: [
+        factIn(watchKind, "42", watch()),
+        factIn(interestKind, ME, interest),
+        factIn(timelineKind, "42", {
+          accountId: "42",
+          newestId: "104",
+          posts: [],
+        }),
+        factIn(interestKind, ME, interest),
+        factIn(postKind, "101", post("101", 3)),
+        factIn(postKind, "102", post("102", 2)),
+        factIn(postKind, "103", post("103", 1)),
+        factIn(postKind, "104", post("104", 1)),
+        factIn(verdictKind, "101", verdict(true, 0.7)),
+        factIn(verdictKind, "102", verdict(false, 0.5)),
+        factIn(verdictKind, "103", verdict(false, 0.45)),
+        factIn(verdictKind, "104", verdict(false, 0.3)),
+      ],
+    });
+    const [value] = valuesOf(result, inboxKind) as Inbox[];
+    assert.deepEqual(
+      [value?.pending, value?.maybe, value?.filtered].map((l) =>
+        l?.map((p) => p.postId),
+      ),
+      [["101"], ["102", "103"], ["104"]],
+    );
+    assert.deepEqual(value?.pending[0]?.metrics, post("101", 3).metrics);
   });
 });

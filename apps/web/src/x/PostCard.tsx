@@ -16,8 +16,8 @@ export interface XEntities {
     start: number;
     end: number;
     url: string;
-    expanded_url?: string;
-    display_url?: string;
+    expanded_url?: string | null;
+    display_url?: string | null;
     media_key?: string;
   }[];
   mentions?: { start: number; end: number; username: string }[];
@@ -40,10 +40,10 @@ export interface XPostView {
   entities: XEntities;
   media: XMedia[];
   metrics: {
-    reply_count?: number;
-    retweet_count?: number;
-    like_count?: number;
-    impression_count?: number;
+    reply_count?: number | null;
+    retweet_count?: number | null;
+    like_count?: number | null;
+    impression_count?: number | null;
   } | null;
   quoted?: Omit<XPostView, "quoted" | "id"> & { id?: string };
 }
@@ -67,7 +67,7 @@ export function xTime(iso: string, now = Date.now()): string {
 }
 
 /** 13333 → "13K", 1456 → "1.4K", as X counts. */
-export function xCount(n: number | undefined): string {
+export function xCount(n: number | null | undefined): string {
   if (!n) return "";
   if (n >= 1_000_000)
     return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;

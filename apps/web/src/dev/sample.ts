@@ -1,5 +1,6 @@
+import { MAYBE_BELOW } from "@reply-guy/facts";
 import type { Pending } from "../api.ts";
-import type { XPostView } from "../x/PostCard.tsx";
+import type { XEntities, XMedia, XPostView } from "../x/PostCard.tsx";
 
 // Development only: the local testing batch as inbox entries, with Jev's answers from the live run
 // on 2026-11-17. The posts come from the gitignored cases files; nothing here reaches a production
@@ -53,9 +54,13 @@ export interface Entry {
   post: Pending;
 }
 
-/** Where a probability lands, at a threshold: to reply, maybe (within 0.15 under it), or filtered. */
+/** Where a probability lands, at a threshold: to reply, maybe (within MAYBE_BELOW under it), or filtered. */
 export const bucketOf = (p: number, threshold: number): Bucket =>
-  p >= threshold ? "pending" : p >= threshold - 0.15 ? "maybe" : "filtered";
+  p >= threshold
+    ? "pending"
+    : p >= threshold - MAYBE_BELOW
+      ? "maybe"
+      : "filtered";
 
 export function testingBatch(threshold: number): Entry[] {
   return Object.values(files)
@@ -67,25 +72,58 @@ export function testingBatch(threshold: number): Entry[] {
       const bucket = bucketOf(score, threshold);
       const k = bucket === "pending" ? (kind ?? "give_view") : null;
       const handle = c.x.author.username ?? "unknown";
-      return [
-        {
-          bucket,
-          post: {
-            postId: c.id,
-            handle,
-            url: `https://x.com/${handle}/status/${c.id}`,
-            text: c.x.text,
-            createdAt: c.x.createdAt,
-            score,
-            kind: k as Pending["kind"],
-            why: k ? (WHY[k] ?? "") : "Not worth replying to.",
-            author: c.x.author,
-            media: c.x.media,
-            entities: c.x.entities,
-            metrics: c.x.metrics,
-            ...(c.x.quoted ? { quoted: c.x.quoted } : {}),
-          },
+      const m = c.x.metrics;
+      const q = c.x.quoted;
+      const entities = (e: XEntities | undefined): Pending["entities"] => ({
+        urls: (e?.urls ?? []).map((u) => ({
+          start: u.start,
+          end: u.end,
+          url: u.url,
+          expanded_url: u.expanded_url ?? null,
+          display_url: u.display_url ?? null,
+        })),
+        mentions: e?.mentions ?? [],
+        hashtags: e?.hashtags ?? [],
+      });
+      const media = (list: XMedia[]): Pending["media"] =>
+        list.flatMap((x) => (x.url ? [{ ...x, url: x.url }] : []));
+      const post: Pending = {
+        postId: c.id,
+        handle,
+        url: `https://x.com/${handle}/status/${c.id}`,
+        text: c.x.text,
+        createdAt: c.x.createdAt,
+        author: {
+          name: c.x.author.name,
+          avatar: c.x.author.avatar,
+          verified: c.x.author.verified,
         },
-      ];
+        entities: entities(c.x.entities),
+        media: media(c.x.media),
+        quoted: q
+          ? {
+              id: q.id ?? null,
+              author: q.author.username ?? "",
+              ownPost: q.author.username === handle,
+              text: q.text,
+              name: q.author.name,
+              avatar: q.author.avatar,
+              verified: q.author.verified,
+              createdAt: q.createdAt,
+              entities: entities(q.entities),
+              media: media(q.media),
+            }
+          : null,
+        metrics: m && {
+          replies: m.reply_count ?? 0,
+          reposts: m.retweet_count ?? null,
+          likes: m.like_count ?? 0,
+          views: m.impression_count ?? null,
+        },
+        score,
+        kind: k as Pending["kind"],
+        why: k ? (WHY[k] ?? "") : "Not worth replying to.",
+      };
+      return [{ bucket, post }];
     });
 }

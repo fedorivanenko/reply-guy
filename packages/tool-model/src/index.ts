@@ -68,8 +68,17 @@ export function jevTriage(options: JevTriageOptions): Triage {
         skip: interest.skip,
         author: { handle: post.handle },
         post: { type: post.type, text: post.text },
-        quoted: post.quoted,
-        metrics: post.metrics,
+        // Only what rev3 was tuned on: the new display fields would change what Jev reads.
+        quoted: post.quoted && {
+          author: post.quoted.author,
+          ownPost: post.quoted.ownPost,
+          text: post.quoted.text,
+        },
+        metrics: post.metrics && {
+          replies: post.metrics.replies,
+          likes: post.metrics.likes,
+          views: post.metrics.views,
+        },
       };
       let res: Awaited<ReturnType<Fetch>>;
       try {
