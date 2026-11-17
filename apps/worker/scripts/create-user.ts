@@ -2,6 +2,7 @@
 // `wrangler dev` uses, or with --remote in the deployed one:
 //   pnpm user:create --email you@example.com --password '…' [--name You] [--remote]
 // Better Auth itself hashes the password and writes the rows, so they match what sign-in expects.
+import { existsSync } from "node:fs";
 import { parseArgs } from "node:util";
 import type { D1Database } from "@cloudflare/workers-types";
 import { d1Store } from "@kbs/cloudflare";
@@ -22,6 +23,10 @@ if (!values.email || !values.password) {
   );
   process.exit(1);
 }
+
+// The remote database is reached as the account in .env (CLOUDFLARE_API_TOKEN), as the wrangler CLI
+// does in this folder; a plain Node script has to load that file itself.
+if (values.remote && existsSync(".env")) process.loadEnvFile(".env");
 
 const proxy = await getPlatformProxy<{
   DB: D1Database;
