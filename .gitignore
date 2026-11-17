@@ -4,3 +4,6 @@ dist/
 .env
 .dev.vars
 *.tsbuildinfo
+
+# Labelled triage cases: post text pulled from X, kept local (X terms: store ids, not content)
+packages/tool-model/skills/cases/
