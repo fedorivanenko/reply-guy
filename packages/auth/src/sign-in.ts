@@ -1,6 +1,9 @@
-// The only HTML in v0: the page the MCP OAuth flow sends a person to. A plain form posted to Better
-// Auth's email sign-in; when it sets a session, Better Auth resumes the OAuth request it was asked for
-// and redirects the browser back to the MCP client with a code.
+// The only server-rendered HTML: the page the MCP OAuth flow and the web dashboard send a person to.
+//
+// - From MCP OAuth: a plain form posted to Better Auth's email sign-in; when it sets a session,
+//   Better Auth resumes the OAuth request and redirects the browser back to the MCP client.
+// - From the dashboard (`next` set): a small script posts the same form, shows a wrong password on
+//   the page, and goes to `next` once the session cookie is set.
 
 const escapeHtml = (s: string) =>
   s.replace(
@@ -14,9 +17,36 @@ const escapeHtml = (s: string) =>
 export function signInPage(options: {
   action: string;
   error?: string;
+  /** Where to go once signed in: a path on this site. Set by the dashboard, not by MCP OAuth. */
+  next?: string;
 }): string {
   const error = options.error
     ? `<p class="error" role="alert">${escapeHtml(options.error)}</p>`
+    : `<p class="error" role="alert" hidden></p>`;
+  const lead = options.next
+    ? "Sign in to see your inbox."
+    : "An app is asking to use reply-guy for you.";
+  const script = options.next
+    ? `<script>
+const form = document.querySelector("form");
+const error = document.querySelector(".error");
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  error.hidden = true;
+  const res = await fetch(form.action, {
+    method: "POST",
+    body: new URLSearchParams(new FormData(form)),
+    credentials: "same-origin",
+  }).catch(() => null);
+  if (res && res.ok) { location.assign(${JSON.stringify(options.next)}); return; }
+  const body = res ? await res.json().catch(() => null) : null;
+  error.textContent = res === null
+    ? "Could not reach reply-guy. Try again."
+    : res.status === 401 ? "That email and password do not match."
+    : (body && body.message) || "Sign-in failed. Try again.";
+  error.hidden = false;
+});
+</script>`
     : "";
   return `<!doctype html>
 <html lang="en">
@@ -36,17 +66,19 @@ export function signInPage(options: {
   input { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
   button { font: inherit; padding: 9px; border: 0; border-radius: 6px; background: var(--accent); color: var(--bg); cursor: pointer; }
   .error { color: #c0392b; opacity: 1; }
+  [hidden] { display: none; }
 </style>
 </head>
 <body>
 <form method="post" action="${escapeHtml(options.action)}">
   <h1>Sign in to reply-guy</h1>
-  <p>An app is asking to use reply-guy for you.</p>
+  <p>${lead}</p>
   ${error}
   <label>Email <input name="email" type="email" autocomplete="email" required></label>
   <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
   <button type="submit">Sign in</button>
 </form>
+${script}
 </body>
 </html>`;
 }

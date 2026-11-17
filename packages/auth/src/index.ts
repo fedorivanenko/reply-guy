@@ -4,8 +4,9 @@ import { mcp } from "better-auth/plugins";
 import type { Kysely } from "kysely";
 
 // Who is calling. Better Auth on the same database as everything else: email and password with no
-// self sign-up (accounts are created by the operator), API keys for scripts, and the MCP OAuth flow
-// for MCP clients, which sends a person to the sign-in page once. Nothing here knows the engine.
+// self sign-up (accounts are created by the operator), API keys for scripts, the MCP OAuth flow for
+// MCP clients, which sends a person to the sign-in page once, and a session cookie for the web
+// dashboard, set on the same page. Nothing here knows the engine.
 
 /** Where the MCP OAuth flow sends a person to sign in. */
 export const SIGN_IN_PATH = "/sign-in";
@@ -46,7 +47,11 @@ export const kyselyDatabase = (
   type: "sqlite",
 });
 
-/** The caller: from an MCP OAuth token, or an API key in `x-api-key`; null when neither checks out. */
+/**
+ * The caller: from an API key in `x-api-key`, an MCP OAuth token, or the dashboard's session cookie;
+ * null when none checks out. A cookie counts only on a request from the worker's own origin: a page
+ * elsewhere cannot make the browser spend it.
+ */
 export async function whoIs(
   auth: Auth,
   request: Request,
@@ -63,7 +68,18 @@ export async function whoIs(
     const token = await auth.api.getMcpSession({ headers: request.headers });
     return token ? { userId: token.userId } : null;
   }
+  if (request.headers.get("cookie")) {
+    if (request.headers.get("origin") !== new URL(request.url).origin)
+      return null;
+    const session = await auth.api.getSession({ headers: request.headers });
+    return session ? { userId: session.user.id } : null;
+  }
   return null;
+}
+
+/** A path on this site to go to after signing in; anything else (another site) is refused. */
+export function safeNext(next: string | null): string | null {
+  return next?.startsWith("/") && !next.startsWith("//") ? next : null;
 }
 
 export { signInPage } from "./sign-in.ts";
