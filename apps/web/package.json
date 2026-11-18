@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "NODE_ENV=development vite build --watch --mode development",
     "build": "vite build",
-    "typecheck": "tsc --project tsconfig.json"
+    "typecheck": "tsc --project tsconfig.json",
+    "icons": "node scripts/icons.ts"
   },
   "dependencies": {
     "@tanstack/react-query": "5.105.3",
