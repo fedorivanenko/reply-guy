@@ -4,11 +4,13 @@ import type { XPost, XRead, XReader } from "@reply-guy/producers";
 // The XReader port on X API v2, with an app-only bearer token. Reads only.
 //
 // - findAccount: GET /2/users/by/username/:handle
+// - profile: GET /2/users/:id, the account's name, avatar and check: read about once a week
 // - recentPosts: GET /2/users/:id/tweets, newest first, replies and reposts left out by X itself,
-//   with what it takes to show a post as X does, in the same request: the author (name, avatar,
-//   verified), links, mentions and hashtags, photos and video stills, the quoted post with its own
-//   author and media, a long post's full text through note_tweet, and X's public counts. Pages
-//   until it has `max` posts or X has no more.
+//   with what it takes to show a post as X does, in the same request: links, mentions and hashtags,
+//   photos and video stills, the quoted post with its author and media, a long post's full text
+//   through note_tweet, and X's public counts. Not the post's own author: X bills each user object
+//   it returns, and the account's profile is read apart. Pages until it has `max` posts or X has no
+//   more.
 //
 // X bills per post returned, so an empty read is free. A 429 is "not now": the run is retried when
 // X's rate-limit window resets (x-rate-limit-reset). A refused token is not retried.
@@ -167,6 +169,25 @@ export function xReader(options: XReaderOptions): XReader {
       };
     },
 
+    async profile(accountId) {
+      const r = await get(`/2/users/${encodeURIComponent(accountId)}`, {
+        "user.fields": "username,name,profile_image_url,verified,verified_type",
+      });
+      if (!r.ok) return r;
+      const user = (r.body as { data?: XUser } | null)?.data;
+      return {
+        ok: true,
+        value: user
+          ? {
+              handle: user.username,
+              name: user.name ?? null,
+              avatar: avatarOf(user),
+              verified: checked(user),
+            }
+          : null,
+      };
+    },
+
     async recentPosts({ accountId, sinceId, startTime, max }) {
       const posts: XPost[] = [];
       let token: string | undefined;
@@ -179,7 +200,7 @@ export function xReader(options: XReaderOptions): XReader {
           "tweet.fields":
             "created_at,referenced_tweets,note_tweet,public_metrics,author_id,entities,attachments",
           expansions:
-            "author_id,attachments.media_keys,referenced_tweets.id,referenced_tweets.id.author_id,referenced_tweets.id.attachments.media_keys",
+            "attachments.media_keys,referenced_tweets.id,referenced_tweets.id.author_id,referenced_tweets.id.attachments.media_keys",
           "user.fields":
             "username,name,profile_image_url,verified,verified_type",
           "media.fields": "type,url,preview_image_url,width,height,alt_text",

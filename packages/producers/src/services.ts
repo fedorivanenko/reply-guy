@@ -62,7 +62,19 @@ export interface XReader {
   findAccount(
     handle: string,
   ): Promise<XRead<{ accountId: string; handle: string } | null>>;
-  /** An account's posts after `sinceId` (all of them when null), none older than `startTime`. */
+  /** An account's profile, or null when the account is gone. */
+  profile(accountId: string): Promise<
+    XRead<{
+      handle: string;
+      name: string | null;
+      avatar: string | null;
+      verified: boolean;
+    } | null>
+  >;
+  /**
+   * An account's posts after `sinceId` (all of them when null), none older than `startTime`. A post's
+   * author is not asked for (the profile is read apart), so it is usually null; a quoted post's is.
+   */
   recentPosts(query: {
     accountId: string;
     sinceId: string | null;

@@ -36,6 +36,7 @@ const services: Services = {
       ok: true,
       value: { accountId: "42", handle: "alice" },
     }),
+    profile: async () => ({ ok: true, value: null }),
     recentPosts: async () => ({
       ok: true,
       value: [

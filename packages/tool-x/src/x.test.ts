@@ -46,6 +46,45 @@ const query = {
   max: 100,
 };
 
+describe("profile", () => {
+  it("reads an account's handle, name, avatar and check by id", async () => {
+    const { reader, calls } = fakeX([
+      {
+        status: 200,
+        body: {
+          data: {
+            id: "42",
+            username: "alice",
+            name: "Alice",
+            profile_image_url: "https://pbs.twimg.com/a_normal.jpg",
+            verified: false,
+            verified_type: "blue",
+          },
+        },
+      },
+    ]);
+    assert.deepEqual(await reader.profile("42"), {
+      ok: true,
+      value: {
+        handle: "alice",
+        name: "Alice",
+        avatar: "https://pbs.twimg.com/a_bigger.jpg",
+        verified: true,
+      },
+    });
+    assert.equal(calls[0]?.path, "/2/users/42");
+    assert.equal(
+      calls[0]?.params["user.fields"],
+      "username,name,profile_image_url,verified,verified_type",
+    );
+  });
+
+  it("is null for an account X no longer has", async () => {
+    const { reader } = fakeX([{ status: 404 }]);
+    assert.deepEqual(await reader.profile("42"), { ok: true, value: null });
+  });
+});
+
 describe("findAccount", () => {
   it("finds an account by handle, with or without @", async () => {
     const { reader, calls } = fakeX([
@@ -121,7 +160,7 @@ describe("recentPosts", () => {
       "tweet.fields":
         "created_at,referenced_tweets,note_tweet,public_metrics,author_id,entities,attachments",
       expansions:
-        "author_id,attachments.media_keys,referenced_tweets.id,referenced_tweets.id.author_id,referenced_tweets.id.attachments.media_keys",
+        "attachments.media_keys,referenced_tweets.id,referenced_tweets.id.author_id,referenced_tweets.id.attachments.media_keys",
       "user.fields": "username,name,profile_image_url,verified,verified_type",
       "media.fields": "type,url,preview_image_url,width,height,alt_text",
       start_time: "2026-01-01T00:00:00.000Z",

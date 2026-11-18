@@ -16,6 +16,7 @@ const NO_TOKEN = {
 
 const noX: XReader = {
   findAccount: async () => NO_TOKEN,
+  profile: async () => NO_TOKEN,
   recentPosts: async () => NO_TOKEN,
 };
 

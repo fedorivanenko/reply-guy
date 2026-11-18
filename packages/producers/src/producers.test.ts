@@ -13,7 +13,9 @@ import {
   notifiedKind,
   outcomeKind,
   type Post,
+  type Profile,
   postKind,
+  profileKind,
   pushSubscriptionKind,
   timelineKind,
   type Verdict,
@@ -53,18 +55,25 @@ interface Calls {
     startTime: string;
   }[];
   judge: string[];
+  profile: string[];
 }
 
 function fakeServices(
   opts: {
     account?: XRead<{ accountId: string; handle: string } | null>;
+    profile?: XRead<{
+      handle: string;
+      name: string | null;
+      avatar: string | null;
+      verified: boolean;
+    } | null>;
     posts?: XRead<XPost[]>;
     score?: number;
     kind?: "give_view" | "ask_craft" | "share_story" | "show_up" | null;
     failed?: string;
   } = {},
 ): { services: Services; calls: Calls } {
-  const calls: Calls = { recentPosts: [], judge: [] };
+  const calls: Calls = { recentPosts: [], judge: [], profile: [] };
   return {
     calls,
     services: {
@@ -74,6 +83,10 @@ function fakeServices(
             ok: true,
             value: { accountId: "42", handle: "alice" },
           },
+        profile: async (accountId) => {
+          calls.profile.push(accountId);
+          return opts.profile ?? { ok: true, value: null };
+        },
         recentPosts: async (q) => {
           calls.recentPosts.push({
             accountId: q.accountId,
@@ -424,6 +437,114 @@ describe("x.timeline.read", () => {
       [p?.author, p?.media, p?.entities],
       [author, media, entities],
     );
+  });
+
+  it("reads the profile once, puts it on the posts, and records it", async () => {
+    const { services, calls } = fakeServices({
+      profile: {
+        ok: true,
+        value: {
+          handle: "alice",
+          name: "Alice",
+          avatar: "https://pbs.twimg.com/a_bigger.jpg",
+          verified: true,
+        },
+      },
+      posts: { ok: true, value: [xPost("102", 1, { author: null })] },
+    });
+    const result = await runProducer(timelineRead, {
+      input: { accountId: "42" },
+      kinds: KINDS,
+      services,
+      facts: [factIn(watchKind, "42", watch())],
+    });
+    assert.deepEqual(calls.profile, ["42"]);
+    const [p] = valuesOf(result, postKind) as Post[];
+    assert.deepEqual(p?.author, {
+      name: "Alice",
+      avatar: "https://pbs.twimg.com/a_bigger.jpg",
+      verified: true,
+    });
+    assert.deepEqual(valuesOf(result, profileKind), [
+      {
+        accountId: "42",
+        handle: "alice",
+        name: "Alice",
+        avatar: "https://pbs.twimg.com/a_bigger.jpg",
+        verified: true,
+        readAt: TEST_NOW,
+      },
+    ]);
+  });
+
+  it("keeps a profile under a week old without asking X, and reads it again after a week", async () => {
+    const kept = (days: number): Profile => ({
+      accountId: "42",
+      handle: "alice",
+      name: "Old name",
+      avatar: null,
+      verified: false,
+      readAt: hoursAgo(days * 24),
+    });
+    const fresh = {
+      ok: true as const,
+      value: {
+        handle: "alice",
+        name: "New name",
+        avatar: null,
+        verified: false,
+      },
+    };
+    for (const [days, asked, name] of [
+      [6, 0, "Old name"],
+      [7, 1, "New name"],
+    ] as const) {
+      const { services, calls } = fakeServices({
+        profile: fresh,
+        posts: { ok: true, value: [xPost("102", 1, { author: null })] },
+      });
+      const result = await runProducer(timelineRead, {
+        input: { accountId: "42" },
+        kinds: KINDS,
+        services,
+        facts: [factIn(watchKind, "42", watch())],
+        previous: [factIn(profileKind, "42", kept(days))],
+      });
+      assert.equal(calls.profile.length, asked, `${days} days`);
+      const [p] = valuesOf(result, postKind) as Post[];
+      assert.equal(p?.author?.name, name);
+      assert.equal((valuesOf(result, profileKind)[0] as Profile).name, name);
+    }
+  });
+
+  it("records the posts when the profile cannot be read, keeping the last one", async () => {
+    const { services } = fakeServices({
+      profile: {
+        ok: false,
+        reason: "X rate limit reached",
+        later: true,
+        retryAfterSeconds: 60,
+      },
+      posts: { ok: true, value: [xPost("102", 1)] },
+    });
+    const old: Profile = {
+      accountId: "42",
+      handle: "alice",
+      name: "Alice",
+      avatar: null,
+      verified: false,
+      readAt: hoursAgo(24 * 8),
+    };
+    const result = await runProducer(timelineRead, {
+      input: { accountId: "42" },
+      kinds: KINDS,
+      services,
+      facts: [factIn(watchKind, "42", watch())],
+      previous: [factIn(profileKind, "42", old)],
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(valuesOf(result, profileKind), [old]);
+    assert.equal((valuesOf(result, postKind)[0] as Post).author?.name, "Alice");
   });
 
   it("re-records a post read before post@3 in the new shape", async () => {

@@ -19,7 +19,13 @@ export {
 export * from "./push.ts";
 export * from "./services.ts";
 export * from "./skill.ts";
-export { newerId, READ_MAX, timelineRead, upgradePost } from "./timeline.ts";
+export {
+  newerId,
+  PROFILE_DAYS,
+  READ_MAX,
+  timelineRead,
+  upgradePost,
+} from "./timeline.ts";
 export { KIND_WHY, postTriage } from "./triage.ts";
 
 /** Every kind and producer reply-guy has, and how the engine builds a missing fact. */

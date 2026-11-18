@@ -21,6 +21,7 @@ function world() {
         ok: true,
         value: { accountId: "42", handle: "alice" },
       }),
+      profile: async () => ({ ok: true, value: null }),
       recentPosts: async ({ sinceId }) => ({
         ok: true,
         value: timeline.filter(

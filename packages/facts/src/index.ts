@@ -164,6 +164,27 @@ export const postKind = defineKind({
   digest: (v) => digestOf([v.id, v.text]),
 });
 
+/**
+ * A watched account's profile as X shows it: handle, display name, avatar, check. Keyed by account id.
+ * Read about once a week, not with every post: X bills a user object per read.
+ */
+export const profileKind = defineKind({
+  name: "profile",
+  version: 1,
+  label: "A watched account's profile",
+  value: z.object({
+    accountId: z.string().min(1),
+    handle: z.string().min(1),
+    name: z.string().nullable(),
+    avatar: z.string().url().nullable(),
+    verified: z.boolean(),
+    /** When X was asked: read again a week later. */
+    readAt: isoDate,
+  }),
+  freshness: "never",
+  digest: (v) => digestOf([v.handle, v.name, v.avatar, v.verified]),
+});
+
 /** An account's recent posts, as last read. Keyed by account id. */
 export const timelineKind = defineKind({
   name: "timeline",
@@ -349,6 +370,7 @@ export type Outcome = z.output<typeof outcomeKind.value>;
 export type Label = z.output<typeof labelKind.value>;
 export type Post = z.output<typeof postKind.value>;
 export type Timeline = z.output<typeof timelineKind.value>;
+export type Profile = z.output<typeof profileKind.value>;
 export type Verdict = z.output<typeof verdictKind.value>;
 export type Inbox = z.output<typeof inboxKind.value>;
 
@@ -359,6 +381,7 @@ export const KINDS = [
   labelKind,
   postKind,
   timelineKind,
+  profileKind,
   verdictKind,
   inboxKind,
   skillActiveKind,

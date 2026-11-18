@@ -1,7 +1,9 @@
 import { isOf, kindId, newFact, ref } from "@kbs/core";
 import {
   type Post,
+  type Profile,
   postKind,
+  profileKind,
   type Timeline,
   timelineKind,
   WINDOW_HOURS,
@@ -58,6 +60,9 @@ export function upgradePost(p: Post): Post {
 /** At most this many posts per read; a busier account is read again on its next tick. */
 export const READ_MAX = 100;
 
+/** How long a profile is kept before X is asked again. */
+export const PROFILE_DAYS = 7;
+
 /** The newer of two X post ids (numeric strings of any length), or null when both are. */
 export function newerId(a: string | null, b: string | null): string | null {
   if (a === null) return b;
@@ -68,17 +73,20 @@ export function newerId(a: string | null, b: string | null): string | null {
 
 /**
  * Reads an account's new posts since the last read and records the account's timeline and each post
- * inside the window. A new run replaces its source as a whole, so it returns every post still inside
+ * inside the window, and the account's profile, which it reads again once it is a week old: posts
+ * come without their author (X bills a user object per read), and take name, avatar and check from
+ * the profile. When the profile cannot be read, the last one is kept and the posts are recorded
+ * anyway. A new run replaces its source as a whole, so it returns every post still inside
  * the window, the earlier ones taken from what it recorded last time: X is asked only for new ones.
  * The window never starts before the watch did: a new watch reads nothing from before it.
  */
 export const timelineRead = define({
   name: "x.timeline.read",
-  version: 3,
+  version: 4,
   label: "Read an account's new posts",
   description: `Reads a watched account's posts since the last read, and records its timeline and each post of the last ${WINDOW_HOURS}h since the watch began (reposts left out).`,
   input: z.object({ accountId: z.string().min(1) }),
-  produces: [kindId(timelineKind), kindId(postKind)],
+  produces: [kindId(timelineKind), kindId(postKind), kindId(profileKind)],
   source: ({ accountId }) => `timeline|${accountId}`,
   reads: ({ accountId }) => [ref(watchKind, accountId)],
   mode: "queued",
@@ -101,6 +109,24 @@ export const timelineRead = define({
       .filter((f) => isOf(f, postKind))
       .map((f) => upgradePost(f.value as Post));
 
+    const lastProfile = previous.find((f) => isOf(f, profileKind))?.value as
+      | Profile
+      | undefined;
+    let profile = lastProfile ?? null;
+    if (
+      !profile ||
+      Date.parse(now) - Date.parse(profile.readAt) >= PROFILE_DAYS * 86_400_000
+    ) {
+      const got = await services.x.profile(input.accountId);
+      if (got.ok && got.value)
+        profile = { accountId: input.accountId, ...got.value, readAt: now };
+    }
+    const author = profile && {
+      name: profile.name,
+      avatar: profile.avatar,
+      verified: profile.verified,
+    };
+
     const read = await services.x.recentPosts({
       accountId: input.accountId,
       sinceId: before?.newestId ?? null,
@@ -121,7 +147,7 @@ export const timelineRead = define({
         url: `https://x.com/${watch.handle}/status/${p.id}`,
         text: p.text,
         type: p.type,
-        author: p.author,
+        author: author ?? p.author,
         entities: p.entities,
         media: p.media,
         quoted: p.quoted && {
@@ -146,6 +172,9 @@ export const timelineRead = define({
       ok: true,
       facts: [
         newFact(timelineKind, input.accountId, timeline, now),
+        ...(profile
+          ? [newFact(profileKind, input.accountId, profile, profile.readAt)]
+          : []),
         ...posts.map((p) => newFact(postKind, p.id, p, p.createdAt)),
       ],
     };
