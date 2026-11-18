@@ -1,6 +1,7 @@
-import type { Services, XReader } from "@reply-guy/producers";
+import { type Auth, xTokenFor } from "@reply-guy/auth";
+import type { MyX, Services, XReader } from "@reply-guy/producers";
 import { jevTriage, unconfiguredTriage } from "@reply-guy/tool-model";
-import { xReader } from "@reply-guy/tool-x";
+import { myPostsReader, xReader } from "@reply-guy/tool-x";
 
 // What producers reach the outside world through. X is read with the app's bearer token
 // (X_BEARER_TOKEN); posts are judged by Jev through Vercel AI Gateway (AI_GATEWAY_API_KEY). Both are
@@ -20,12 +21,44 @@ const noX: XReader = {
   recentPosts: async () => NO_TOKEN,
 };
 
-export function servicesFor(env: {
-  X_BEARER_TOKEN?: string;
-  AI_GATEWAY_API_KEY?: string;
-}): Services {
+/**
+ * Your own posts, read as you: the space user:<id> is that user, whose X token Sign in with X keeps
+ * (refreshed when it expires). Without one, the read fails and says to sign in with X.
+ */
+function myX(auth: Auth): MyX {
+  const read = myPostsReader({});
+  return {
+    async posts({ spaceId, sinceId, startTime }) {
+      if (!spaceId.startsWith("user:"))
+        return { ...NO_TOKEN, reason: `${spaceId} is no user's space` };
+      const token = await xTokenFor(auth, spaceId.slice("user:".length));
+      if (!token.ok) return { ...NO_TOKEN, reason: token.reason };
+      const posts = await read({
+        token: token.token,
+        accountId: token.accountId,
+        sinceId,
+        startTime,
+      });
+      return posts.ok
+        ? {
+            ok: true,
+            value: { accountId: token.accountId, posts: posts.value },
+          }
+        : posts;
+    },
+  };
+}
+
+export function servicesFor(
+  env: {
+    X_BEARER_TOKEN?: string;
+    AI_GATEWAY_API_KEY?: string;
+  },
+  auth: Auth,
+): Services {
   return {
     x: env.X_BEARER_TOKEN ? xReader({ bearerToken: env.X_BEARER_TOKEN }) : noX,
+    me: myX(auth),
     triage: env.AI_GATEWAY_API_KEY
       ? jevTriage({ apiKey: env.AI_GATEWAY_API_KEY })
       : unconfiguredTriage("No AI Gateway key: set AI_GATEWAY_API_KEY"),

@@ -42,6 +42,8 @@ export type Produced =
 export interface RunContext<I, S> {
   /** Its props, already checked against its input schema. */
   input: I;
+  /** The space it runs in: for a service that acts as whoever the space belongs to. */
+  spaceId: string;
   /** The current facts for what it reads, and for what it reported missing earlier in this job. */
   facts: FactIn[];
   /** The facts its own source recorded last time (an incremental read's cursor); empty on a first run. */

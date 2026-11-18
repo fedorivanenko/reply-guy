@@ -521,6 +521,7 @@ export class Engine<S> {
       run.used = facts.map((f) => f.id);
       const ctx = makeContext({
         input: w.input,
+        spaceId,
         facts,
         previous: await this.store.currentBySource(spaceId, w.source),
         named,

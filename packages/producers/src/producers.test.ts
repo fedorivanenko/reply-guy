@@ -10,6 +10,9 @@ import {
   KINDS,
   labelKind,
   ME,
+  type Mine,
+  mineKind,
+  myReplyKind,
   notifiedKind,
   outcomeKind,
   type Post,
@@ -17,6 +20,7 @@ import {
   postKind,
   profileKind,
   pushSubscriptionKind,
+  reactionKind,
   timelineKind,
   type Verdict,
   verdictKind,
@@ -28,6 +32,8 @@ import {
   inbox,
   interestSet,
   labelRecord,
+  type MyPost,
+  mineRead,
   type NotifyPayload,
   newerId,
   outcomeRecord,
@@ -56,11 +62,13 @@ interface Calls {
   }[];
   judge: string[];
   profile: string[];
+  mine: { spaceId: string; sinceId: string | null; startTime: string }[];
 }
 
 function fakeServices(
   opts: {
     account?: XRead<{ accountId: string; handle: string } | null>;
+    mine?: XRead<{ accountId: string; posts: MyPost[] }>;
     profile?: XRead<{
       handle: string;
       name: string | null;
@@ -73,7 +81,7 @@ function fakeServices(
     failed?: string;
   } = {},
 ): { services: Services; calls: Calls } {
-  const calls: Calls = { recentPosts: [], judge: [], profile: [] };
+  const calls: Calls = { recentPosts: [], judge: [], profile: [], mine: [] };
   return {
     calls,
     services: {
@@ -94,6 +102,14 @@ function fakeServices(
             startTime: q.startTime,
           });
           return opts.posts ?? { ok: true, value: [] };
+        },
+      },
+      me: {
+        posts: async (q) => {
+          calls.mine.push(q);
+          return (
+            opts.mine ?? { ok: true, value: { accountId: "1", posts: [] } }
+          );
         },
       },
       triage: {
@@ -194,10 +210,11 @@ const valuesOf = (
 // --- tests -----------------------------------------------------------------------------------
 
 describe("registry", () => {
-  it("holds the ten producers and builds timelines and verdicts", () => {
-    assert.equal(registry.producers.size, 10);
+  it("holds the eleven producers and builds timelines, verdicts and your own posts", () => {
+    assert.equal(registry.producers.size, 11);
     assert.equal(registry.builder("timeline")?.producer, "x.timeline.read");
     assert.equal(registry.builder("verdict")?.producer, "post.triage");
+    assert.equal(registry.builder("mine")?.producer, "x.mine.read");
   });
 });
 
@@ -1241,5 +1258,212 @@ describe("push.subscribe and push.notify", () => {
     );
     assert.equal(message.title, "1 new post");
     assert.ok(message.body.endsWith("…") && message.body.length < 140);
+  });
+});
+
+// --- your own posts ---------------------------------------------------------------------------
+
+const myPost = (
+  id: string,
+  hours: number,
+  extra: Partial<MyPost> = {},
+): MyPost => ({
+  id,
+  text: `my post ${id}`,
+  inReplyToId: null,
+  inReplyToAccountId: null,
+  conversationId: null,
+  metrics: { replies: 0, reposts: 0, likes: 1, views: 10 },
+  createdAt: hoursAgo(hours),
+  ...extra,
+});
+
+describe("x.mine.read", () => {
+  it("first read: takes the last 3 days as you, records your replies and their counts, and marks what they answer", async () => {
+    const { services, calls } = fakeServices({
+      mine: {
+        ok: true,
+        value: {
+          accountId: "1",
+          posts: [
+            myPost("203", 1, {
+              inReplyToId: "102",
+              inReplyToAccountId: "42",
+              conversationId: "102",
+              metrics: { replies: 1, reposts: 0, likes: 4, views: 80 },
+            }),
+            myPost("202", 2),
+          ],
+        },
+      },
+    });
+    const result = await runProducer(mineRead, {
+      input: {},
+      kinds: KINDS,
+      services,
+      spaceId: "user:u1",
+    });
+    assert.deepEqual(calls.mine, [
+      { spaceId: "user:u1", sinceId: null, startTime: hoursAgo(72) },
+    ]);
+    assert.deepEqual(valuesOf(result, mineKind), [
+      { accountId: "1", newestId: "203", countsDay: TEST_NOW.slice(0, 10) },
+    ]);
+    assert.deepEqual(valuesOf(result, myReplyKind), [
+      {
+        replyId: "203",
+        toPostId: "102",
+        toAccountId: "42",
+        conversationId: "102",
+        text: "my post 203",
+        createdAt: hoursAgo(1),
+      },
+    ]);
+    assert.deepEqual(valuesOf(result, reactionKind), [
+      {
+        replyId: "203",
+        days: [
+          {
+            day: TEST_NOW.slice(0, 10),
+            replies: 1,
+            reposts: 0,
+            likes: 4,
+            views: 80,
+          },
+        ],
+      },
+    ]);
+    assert.ok(result.ok === true);
+    assert.deepEqual(result.effects, [
+      { name: "replied", deps: ["203"], payload: { postId: "102" } },
+    ]);
+  });
+
+  it("later the same UTC day: asks only for what is new, and marks only new replies", async () => {
+    const today = TEST_NOW.slice(0, 10);
+    const { services, calls } = fakeServices({
+      mine: { ok: true, value: { accountId: "1", posts: [] } },
+    });
+    const cursor: Mine = { accountId: "1", newestId: "203", countsDay: today };
+    const result = await runProducer(mineRead, {
+      input: {},
+      kinds: KINDS,
+      services,
+      previous: [
+        factIn(mineKind, ME, cursor),
+        factIn(myReplyKind, "203", {
+          replyId: "203",
+          toPostId: "102",
+          toAccountId: "42",
+          conversationId: "102",
+          text: "my post 203",
+          createdAt: hoursAgo(1),
+        }),
+      ],
+    });
+    assert.equal(calls.mine[0]?.sinceId, "203");
+    assert.deepEqual(valuesOf(result, mineKind), [cursor]);
+    assert.equal(valuesOf(result, myReplyKind).length, 1);
+    assert.ok(result.ok === true);
+    assert.deepEqual(result.effects, []);
+  });
+
+  it("the next UTC day: reads the 3 days again and adds a day of counts, none for a reply older than 3 days", async () => {
+    const { services, calls } = fakeServices({
+      mine: {
+        ok: true,
+        value: {
+          accountId: "1",
+          posts: [
+            myPost("203", 20, {
+              inReplyToId: "102",
+              metrics: { replies: 2, reposts: 1, likes: 9, views: 300 },
+            }),
+            myPost("150", 80, { inReplyToId: "90" }),
+          ],
+        },
+      },
+    });
+    const reply = (id: string, to: string, hours: number) =>
+      factIn(myReplyKind, id, {
+        replyId: id,
+        toPostId: to,
+        toAccountId: null,
+        conversationId: null,
+        text: "",
+        createdAt: hoursAgo(hours),
+      });
+    const result = await runProducer(mineRead, {
+      input: {},
+      kinds: KINDS,
+      services,
+      previous: [
+        factIn(mineKind, ME, {
+          accountId: "1",
+          newestId: "203",
+          countsDay: "2025-12-31",
+        }),
+        reply("203", "102", 20),
+        reply("150", "90", 80),
+        factIn(reactionKind, "203", {
+          replyId: "203",
+          days: [
+            { day: "2025-12-31", replies: 1, reposts: 0, likes: 4, views: 80 },
+          ],
+        }),
+      ],
+    });
+    assert.equal(calls.mine[0]?.sinceId, null);
+    const reactions = valuesOf(result, reactionKind);
+    assert.deepEqual(reactions, [
+      {
+        replyId: "203",
+        days: [
+          { day: "2025-12-31", replies: 1, reposts: 0, likes: 4, views: 80 },
+          { day: "2026-01-01", replies: 2, reposts: 1, likes: 9, views: 300 },
+        ],
+      },
+    ]);
+    assert.equal(valuesOf(result, myReplyKind).length, 2);
+  });
+
+  it("forgets replies older than 30 days", async () => {
+    const { services } = fakeServices();
+    const result = await runProducer(mineRead, {
+      input: {},
+      kinds: KINDS,
+      services,
+      previous: [
+        factIn(myReplyKind, "100", {
+          replyId: "100",
+          toPostId: "9",
+          toAccountId: null,
+          conversationId: null,
+          text: "",
+          createdAt: hoursAgo(31 * 24),
+        }),
+      ],
+    });
+    assert.deepEqual(valuesOf(result, myReplyKind), []);
+  });
+
+  it("says why when you have not signed in with X", async () => {
+    const { services } = fakeServices({
+      mine: {
+        ok: false,
+        reason: "No X account: sign in with X",
+        later: false,
+        retryAfterSeconds: null,
+      },
+    });
+    const result = await runProducer(mineRead, {
+      input: {},
+      kinds: KINDS,
+      services,
+    });
+    assert.deepEqual(result, {
+      ok: false,
+      reason: "No X account: sign in with X",
+    });
   });
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { type Fetch, xReader } from "./index.ts";
+import { type Fetch, myPostsReader, xReader } from "./index.ts";
 
 // The reader against canned X API v2 answers: what it asks for, and what it makes of the answer.
 
@@ -423,6 +423,68 @@ describe("recentPosts", () => {
         "X wants payment: credits depleted. Add credits to the X developer account",
       later: false,
       retryAfterSeconds: null,
+    });
+  });
+});
+
+describe("myPostsReader", () => {
+  it("reads your posts with your token: replies kept, reposts left out, nothing expanded", async () => {
+    const calls: Call[] = [];
+    const fetch: Fetch = async (url, init) => {
+      const u = new URL(url);
+      calls.push({
+        path: u.pathname,
+        params: Object.fromEntries(u.searchParams),
+        auth: init.headers.authorization,
+      });
+      return {
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          data: [
+            {
+              id: "203",
+              text: "@alice nice one",
+              created_at: "2026-01-01T02:00:00.000Z",
+              conversation_id: "102",
+              in_reply_to_user_id: "42",
+              referenced_tweets: [{ type: "replied_to", id: "102" }],
+              public_metrics: {
+                reply_count: 1,
+                retweet_count: 0,
+                like_count: 4,
+                impression_count: 80,
+              },
+            },
+          ],
+        }),
+      };
+    };
+    const read = await myPostsReader({ fetch })({
+      token: "user-token",
+      accountId: "1",
+      sinceId: "200",
+      startTime: "2025-12-29T00:00:00.000Z",
+    });
+    assert.equal(calls[0]?.path, "/2/users/1/tweets");
+    assert.equal(calls[0]?.auth, "Bearer user-token");
+    assert.equal(calls[0]?.params.exclude, "retweets");
+    assert.equal(calls[0]?.params.since_id, "200");
+    assert.equal(calls[0]?.params.expansions, undefined);
+    assert.equal(calls[0]?.params["user.fields"], undefined);
+    assert.deepEqual(read, {
+      ok: true,
+      value: [
+        {
+          id: "203",
+          text: "@alice nice one",
+          inReplyToId: "102",
+          inReplyToAccountId: "42",
+          conversationId: "102",
+          metrics: { replies: 1, reposts: 0, likes: 4, views: 80 },
+          createdAt: "2026-01-01T02:00:00.000Z",
+        },
+      ],
     });
   });
 });

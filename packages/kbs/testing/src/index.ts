@@ -17,6 +17,8 @@ import {
 
 /** The time every test run starts at unless it says otherwise. */
 export const TEST_NOW = "2026-01-01T00:00:00.000Z";
+/** The space a producer runs in under runProducer, unless the test says. */
+export const TEST_SPACE = "user:test";
 
 let nextId = 0;
 
@@ -44,6 +46,8 @@ export interface RunOptions<S> {
   services?: S;
   now?: string;
   attempt?: number;
+  /** The space it runs in; TEST_SPACE when not given. */
+  spaceId?: string;
   /**
    * Run even if a fact it declares it reads was not given. Off by default: the engine never runs a
    * producer with a declared read absent (it builds it first), so a test should not either.
@@ -78,6 +82,7 @@ export async function runProducer<I, S>(
   const byId = new Map(options.kinds.map((k) => [kindId(k), k as FactKind]));
   const ctx = makeContext<I, S>({
     input,
+    spaceId: options.spaceId ?? TEST_SPACE,
     facts,
     previous: options.previous ?? [],
     named: options.named ?? [],

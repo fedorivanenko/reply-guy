@@ -3,6 +3,7 @@ import { KINDS } from "@reply-guy/facts";
 import { skillCalibrate } from "./calibrate.ts";
 import { inbox } from "./inbox.ts";
 import { interestSet, labelRecord, outcomeRecord, watchSet } from "./inputs.ts";
+import { mineRead } from "./mine.ts";
 import { pushNotify, pushSubscribe } from "./push.ts";
 import type { Services } from "./services.ts";
 import { timelineRead } from "./timeline.ts";
@@ -16,6 +17,7 @@ export {
   outcomeRecord,
   watchSet,
 } from "./inputs.ts";
+export { mineRead, REPLIED_EFFECT, type RepliedPayload } from "./mine.ts";
 export * from "./push.ts";
 export * from "./services.ts";
 export * from "./skill.ts";
@@ -42,6 +44,7 @@ export const registry = defineRegistry<Services>({
     skillCalibrate,
     pushSubscribe,
     pushNotify,
+    mineRead,
   ],
   builders: {
     timeline: {
@@ -49,5 +52,6 @@ export const registry = defineRegistry<Services>({
       input: (accountId) => ({ accountId }),
     },
     verdict: { producer: postTriage.name, input: (postId) => ({ postId }) },
+    mine: { producer: mineRead.name, input: () => ({}) },
   },
 });

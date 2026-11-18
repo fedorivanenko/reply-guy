@@ -48,6 +48,9 @@ const services: Services = {
     profile: async () => ({ ok: true, value: null }),
     recentPosts: async () => ({ ok: true, value: posted }),
   },
+  me: {
+    posts: async () => ({ ok: true, value: { accountId: "1", posts: [] } }),
+  },
   triage: {
     fingerprint: ({ post, interest }) =>
       `${post.id}|${post.text}|${interest.me}|${interest.topics.join(",")}`,

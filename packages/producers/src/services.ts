@@ -83,6 +83,36 @@ export interface XReader {
   }): Promise<XRead<XPost[]>>;
 }
 
+/** One of your own posts, as X gives it to you: enough to tell a reply, and its counts. */
+export interface MyPost {
+  id: string;
+  text: string;
+  /** The post it answers; null when it is not a reply. */
+  inReplyToId: string | null;
+  inReplyToAccountId: string | null;
+  conversationId: string | null;
+  metrics: {
+    replies: number;
+    reposts: number | null;
+    likes: number;
+    views: number | null;
+  } | null;
+  createdAt: string;
+}
+
+/**
+ * Your own posts, read as you: X bills a user's reads of their own posts at the owned rate when that
+ * user owns the X app. The space says whose; a space whose user has not signed in with X fails.
+ */
+export interface MyX {
+  posts(query: {
+    spaceId: string;
+    /** After this post id; null for all since startTime. */
+    sinceId: string | null;
+    startTime: string;
+  }): Promise<XRead<{ accountId: string; posts: MyPost[] }>>;
+}
+
 /** The triage's judgement of one post: how likely it is worth replying to, and the reply that fits. */
 export type Judged =
   | {
@@ -123,6 +153,7 @@ export interface Triage {
 
 export interface Services {
   x: XReader;
+  me: MyX;
   triage: Triage;
 }
 

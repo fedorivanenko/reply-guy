@@ -5,6 +5,7 @@ import type { RunContext } from "./producer.ts";
 /** What a run is given; the engine and the test kit both build its context from this. */
 export interface ContextInit<I, S> {
   input: I;
+  spaceId: string;
   facts: FactIn[];
   previous?: FactIn[];
   named?: FactRef[];
@@ -19,6 +20,7 @@ export function makeContext<I, S>(init: ContextInit<I, S>): RunContext<I, S> {
   const { facts } = init;
   return {
     input: init.input,
+    spaceId: init.spaceId,
     facts,
     previous: init.previous ?? [],
     named: init.named ?? [],

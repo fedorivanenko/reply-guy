@@ -26,7 +26,12 @@ import {
   signInWithX,
   whoIs,
 } from "@reply-guy/auth";
-import { type NotifyPayload, registry } from "@reply-guy/producers";
+import {
+  type NotifyPayload,
+  REPLIED_EFFECT,
+  type RepliedPayload,
+  registry,
+} from "@reply-guy/producers";
 import { sendPush } from "@reply-guy/tool-push";
 import {
   oAuthDiscoveryMetadata,
@@ -57,17 +62,29 @@ export interface Env {
   VAPID_PRIVATE_KEY?: string;
   /** How a push service reaches us: the site's URL (never a person's address). */
   VAPID_SUBJECT: string;
+  /** The site's public origin, for Better Auth outside a request (the queue, the scheduler). */
+  SITE_URL: string;
 }
 
 const SCHEDULE = { kind: "system", id: "schedule" } as const;
+/** What your own posts on X set off: a reply found there. */
+const FROM_X = { kind: "system", id: "x" } as const;
 
 function engineFor(env: Env) {
   const engine = new Engine({
     registry,
     store: d1Store(env.DB).store,
     sink: queueSink(env.STEPS),
-    services: servicesFor(env),
+    services: servicesFor(env, authFor(env, env.SITE_URL)),
     effects: {
+      // A reply of yours found on X marks the post it answers as replied, as the button does.
+      [REPLIED_EFFECT]: async (intent, { spaceId }) => {
+        const { postId } = intent.payload as RepliedPayload;
+        await engine.trigger(
+          spaceId,
+          input("outcome.record", { postId, action: "replied" }, FROM_X),
+        );
+      },
       // One notification per pull with new posts, to every browser of the space. A browser that is
       // gone (404, 410) is dropped; when none was reached, the effect fails and is tried again.
       notify: async (intent, { spaceId }) => {
@@ -110,11 +127,11 @@ async function pullEverySpace(env: Env): Promise<void> {
   }
 }
 
-function authFor(env: Env, request: Request) {
+function authFor(env: Env, origin: string) {
   return createAuth({
     database: kyselyDatabase(d1Store(env.DB).kysely),
     secret: env.BETTER_AUTH_SECRET,
-    baseURL: new URL(request.url).origin,
+    baseURL: origin,
     ...(env.X_CLIENT_ID && env.X_CLIENT_SECRET
       ? { x: { clientId: env.X_CLIENT_ID, clientSecret: env.X_CLIENT_SECRET } }
       : {}),
@@ -153,7 +170,7 @@ export default {
             { status: 404 },
           );
 
-    const auth = authFor(env, request);
+    const auth = authFor(env, new URL(request.url).origin);
     if (
       pathname === `${AUTH_BASE_PATH}` ||
       pathname.startsWith(`${AUTH_BASE_PATH}/`)

@@ -29,6 +29,9 @@ function world() {
         ),
       }),
     },
+    me: {
+      posts: async () => ({ ok: true, value: { accountId: "1", posts: [] } }),
+    },
     triage: {
       fingerprint: ({ post, interest }) =>
         `${post.id}|${post.text}|${interest.me}|${interest.topics.join(",")}`,

@@ -203,6 +203,75 @@ export const timelineKind = defineKind({
   digest: (v) => digestOf(v.posts.map((p) => p.id)),
 });
 
+/** How long your replies, and their counts, are kept. */
+export const MY_REPLIES_DAYS = 30;
+/** For how many days after a reply its counts are read, once per UTC day. */
+export const REACTION_DAYS = 3;
+
+/**
+ * Where reading your own posts on X stands: your X account, the newest post read, and the UTC day
+ * whose counts were last read. Keyed ME.
+ */
+export const mineKind = defineKind({
+  name: "mine",
+  version: 1,
+  label: "Your own posts on X, as last read",
+  value: z.object({
+    accountId: z.string().min(1),
+    newestId: z.string().nullable(),
+    /** "2026-11-18": the UTC day of the last read that took every reply's counts. */
+    countsDay: z.string().nullable(),
+  }),
+  freshness: "never",
+  // Only the cursor's position moves anything.
+  digest: (v) => digestOf([v.accountId, v.newestId, v.countsDay]),
+});
+
+/** One of your replies on X, found by reading your posts. Keyed by your reply's post id. */
+export const myReplyKind = defineKind({
+  name: "reply",
+  version: 1,
+  label: "One of your replies on X",
+  value: z.object({
+    replyId: z.string().min(1),
+    /** The post you answered. */
+    toPostId: z.string().min(1),
+    /** Its author's X account id. */
+    toAccountId: z.string().nullable(),
+    conversationId: z.string().nullable(),
+    text: z.string(),
+    createdAt: isoDate,
+  }),
+  freshness: "never",
+  digest: (v) => digestOf([v.replyId, v.toPostId]),
+});
+
+/** One day's counts on a reply of yours, as X showed them. */
+export const reactionCounts = z.object({
+  /** The UTC day they were read: "2026-11-18". */
+  day: z.string(),
+  likes: count,
+  replies: count,
+  reposts: count.nullable(),
+  views: count.nullable(),
+});
+
+/**
+ * How a reply of yours landed: its counts, once per UTC day for REACTION_DAYS after you replied,
+ * the first taken when the reply was found. Keyed by your reply's post id.
+ */
+export const reactionKind = defineKind({
+  name: "reaction",
+  version: 1,
+  label: "How one of your replies landed",
+  value: z.object({
+    replyId: z.string().min(1),
+    days: z.array(reactionCounts),
+  }),
+  freshness: "never",
+  digest: digestOf,
+});
+
 /** The kind of reply that would fit a post. */
 export const REPLY_KINDS = [
   "give_view",
@@ -371,6 +440,10 @@ export type Label = z.output<typeof labelKind.value>;
 export type Post = z.output<typeof postKind.value>;
 export type Timeline = z.output<typeof timelineKind.value>;
 export type Profile = z.output<typeof profileKind.value>;
+export type Mine = z.output<typeof mineKind.value>;
+export type MyReply = z.output<typeof myReplyKind.value>;
+export type Reaction = z.output<typeof reactionKind.value>;
+export type ReactionCounts = z.output<typeof reactionCounts>;
 export type Verdict = z.output<typeof verdictKind.value>;
 export type Inbox = z.output<typeof inboxKind.value>;
 
@@ -387,4 +460,7 @@ export const KINDS = [
   skillActiveKind,
   pushSubscriptionKind,
   notifiedKind,
+  mineKind,
+  myReplyKind,
+  reactionKind,
 ];

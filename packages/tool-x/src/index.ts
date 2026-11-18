@@ -1,5 +1,5 @@
 import type { PostEntities, PostMedia } from "@reply-guy/facts";
-import type { XPost, XRead, XReader } from "@reply-guy/producers";
+import type { MyPost, XPost, XRead, XReader } from "@reply-guy/producers";
 
 // The XReader port on X API v2, with an app-only bearer token. Reads only.
 //
@@ -74,6 +74,8 @@ interface XTweet {
   text: string;
   created_at: string;
   author_id?: string;
+  conversation_id?: string;
+  in_reply_to_user_id?: string;
   note_tweet?: { text: string; entities?: XEntities };
   entities?: XEntities;
   attachments?: { media_keys?: string[] };
@@ -102,13 +104,76 @@ interface XPage {
 type Failed = Extract<XRead<never>, { ok: false }>;
 
 export function xReader(options: XReaderOptions): XReader {
+  const get = getter(options);
+  return readerOn((path, params) => get(path, params, options.bearerToken));
+}
+
+/**
+ * A user's own posts, read with their OAuth 2.0 token from Sign in with X: GET /2/users/:id/tweets
+ * with replies (reposts left out), each with its counts and what it answers, and nothing expanded,
+ * since X would bill every expanded post and user. Pages until X has no more, up to `max`.
+ */
+export function myPostsReader(options: Omit<XReaderOptions, "bearerToken">) {
+  const get = getter({ ...options, bearerToken: "" });
+  return async (query: {
+    token: string;
+    accountId: string;
+    sinceId: string | null;
+    startTime: string;
+    max?: number;
+  }): Promise<XRead<MyPost[]>> => {
+    const max = query.max ?? 500;
+    const posts: MyPost[] = [];
+    let token: string | undefined;
+    do {
+      const params: Record<string, string> = {
+        max_results: String(PAGE_MAX),
+        exclude: "retweets",
+        "tweet.fields":
+          "created_at,referenced_tweets,public_metrics,conversation_id,in_reply_to_user_id,note_tweet",
+        start_time: query.startTime,
+      };
+      if (query.sinceId) params.since_id = query.sinceId;
+      if (token) params.pagination_token = token;
+      const r = await get(
+        `/2/users/${encodeURIComponent(query.accountId)}/tweets`,
+        params,
+        query.token,
+      );
+      if (!r.ok) return r;
+      const page = (r.body ?? {}) as XPage;
+      for (const t of page.data ?? []) {
+        const reply = t.referenced_tweets?.find((x) => x.type === "replied_to");
+        posts.push({
+          id: t.id,
+          text: t.note_tweet?.text ?? t.text,
+          inReplyToId: reply?.id ?? null,
+          inReplyToAccountId: t.in_reply_to_user_id ?? null,
+          conversationId: t.conversation_id ?? null,
+          metrics: metricsOf(t),
+          createdAt: t.created_at,
+        });
+      }
+      token = page.meta?.next_token;
+    } while (token && posts.length < max);
+    return { ok: true, value: posts.slice(0, max) };
+  };
+}
+
+type Get = (
+  path: string,
+  params: Record<string, string>,
+) => Promise<{ ok: true; body: unknown } | Failed>;
+
+function getter(options: XReaderOptions) {
   const fetchFn = options.fetch ?? globalFetch();
   const base = options.baseUrl ?? "https://api.x.com";
   const now = options.now ?? (() => Math.floor(Date.now() / 1000));
 
-  async function get(
+  return async function get(
     path: string,
     params: Record<string, string>,
+    bearer: string,
   ): Promise<{ ok: true; body: unknown } | Failed> {
     const query = Object.entries(params)
       .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
@@ -116,7 +181,7 @@ export function xReader(options: XReaderOptions): XReader {
     let res: Awaited<ReturnType<Fetch>>;
     try {
       res = await fetchFn(`${base}${path}${query ? `?${query}` : ""}`, {
-        headers: { authorization: `Bearer ${options.bearerToken}` },
+        headers: { authorization: `Bearer ${bearer}` },
       });
     } catch (e) {
       return failed(`X could not be reached: ${message(e)}`, true, null);
@@ -131,7 +196,7 @@ export function xReader(options: XReaderOptions): XReader {
       );
     }
     if (res.status === 401 || res.status === 403)
-      return failed(`X refused the bearer token (${res.status})`, false, null);
+      return failed(`X refused the token (${res.status})`, false, null);
     if (res.status === 402) {
       const refused = (await res.json().catch(() => null)) as XPage | null;
       return failed(
@@ -151,8 +216,10 @@ export function xReader(options: XReaderOptions): XReader {
         null,
       );
     return { ok: true, body };
-  }
+  };
+}
 
+function readerOn(get: Get): XReader {
   return {
     async findAccount(handle) {
       const name = handle.replace(/^@/, "");
@@ -323,16 +390,20 @@ function toPost(t: XTweet, inc: Included): XPost {
         }
       : null,
     inReplyToId: reply?.id ?? null,
-    metrics: t.public_metrics
-      ? {
-          replies: t.public_metrics.reply_count ?? 0,
-          reposts: t.public_metrics.retweet_count ?? null,
-          likes: t.public_metrics.like_count ?? 0,
-          views: t.public_metrics.impression_count ?? null,
-        }
-      : null,
+    metrics: metricsOf(t),
     createdAt: t.created_at,
   };
+}
+
+function metricsOf(t: XTweet) {
+  return t.public_metrics
+    ? {
+        replies: t.public_metrics.reply_count ?? 0,
+        reposts: t.public_metrics.retweet_count ?? null,
+        likes: t.public_metrics.like_count ?? 0,
+        views: t.public_metrics.impression_count ?? null,
+      }
+    : null;
 }
 
 const failed = (

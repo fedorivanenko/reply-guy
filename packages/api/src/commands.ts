@@ -233,11 +233,14 @@ export async function pullSpace(
     : watches;
   if (wanted && chosen.length === 0)
     throw new InputError("pull", [`handle: you are not watching @${wanted}`]);
-  if (chosen.length === 0) return { jobId: null, accounts: [] };
+  // A whole pull also reads your own posts: your replies and how they land.
+  const mine = wanted ? [] : [{ kind: "mine", key: ME }];
+  if (chosen.length === 0 && mine.length === 0)
+    return { jobId: null, accounts: [] };
   const { jobId } = await engine.trigger(
     spaceId,
     invalidate(
-      chosen.map((w) => ({ kind: "timeline", key: w.accountId })),
+      [...chosen.map((w) => ({ kind: "timeline", key: w.accountId })), ...mine],
       actor.kind === "system" ? actor.id : "pull",
       actor,
     ),
