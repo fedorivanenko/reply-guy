@@ -105,11 +105,13 @@ function NotifyButton() {
     void pushState().then(setState);
   }, []);
   if (state === null) return null;
+  const on = state === "on" || state === "tab";
   const toggle = async () => {
     setBusy(true);
     setProblem(null);
     try {
-      await (state === "on" ? turnOff() : turnOn());
+      if (on) await turnOff();
+      else await turnOn();
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     }
@@ -117,14 +119,7 @@ function NotifyButton() {
     setBusy(false);
   };
   if (state === "unsupported")
-    return (
-      <span
-        className="note small"
-        title="On iPhone: Share → Add to Home Screen, then open reply-guy from there."
-      >
-        No notifications in this browser
-      </span>
-    );
+    return <span className="note small">No notifications in this browser</span>;
   if (state === "blocked")
     return (
       <span
@@ -139,17 +134,30 @@ function NotifyButton() {
       <button
         type="button"
         className="secondary"
-        aria-pressed={state === "on"}
+        aria-pressed={on}
         disabled={busy}
         onClick={() => void toggle()}
         title={
           state === "on"
-            ? "You get one notification per pull with new posts. Click to stop."
-            : "One notification per pull with new posts, every 15 minutes at most."
+            ? "You get one notification per pull with new posts, even with no tab open. Click to stop."
+            : state === "tab"
+              ? "This browser can't receive push, so this tab notifies you while it is open (pin it). Click to stop."
+              : "One notification per pull with new posts, every 15 minutes at most."
         }
       >
-        {busy ? "…" : state === "on" ? "Notifying" : "Notify me"}
+        {busy
+          ? "…"
+          : state === "on"
+            ? "Notifying"
+            : state === "tab"
+              ? "Notifying (tab)"
+              : "Notify me"}
       </button>
+      {state === "tab" && (
+        <span className="note small">
+          while a reply-guy tab is open: this browser can't receive push
+        </span>
+      )}
       {problem && <span className="problem small">{problem}</span>}
     </span>
   );

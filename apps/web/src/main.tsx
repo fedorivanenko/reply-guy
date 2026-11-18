@@ -8,10 +8,10 @@ import {
   RouterProvider,
   redirect,
 } from "@tanstack/react-router";
-import { lazy, StrictMode, Suspense } from "react";
+import { lazy, StrictMode, Suspense, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { signOut } from "./api.ts";
-import { registerServiceWorker } from "./push.ts";
+import { registerServiceWorker, watchInTab } from "./push.ts";
 import { AccountsView, InboxView, InterestView, JobsView } from "./views.tsx";
 import "./styles.css";
 
@@ -24,6 +24,8 @@ const DevPanel = import.meta.env.DEV
   : null;
 
 function Layout() {
+  // In-tab notifications, for browsers without push: checks only when that mode is on.
+  useEffect(() => watchInTab(), []);
   return (
     <div className="app">
       <nav>
