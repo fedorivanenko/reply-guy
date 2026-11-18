@@ -16,6 +16,7 @@
       "/api/*",
       "/mcp",
       "/sign-in",
+      "/sign-in/*",
       "/health",
       "/push-key",
       "/.well-known/*"

@@ -17,7 +17,7 @@ Architecture, diagrams and decisions: [reply-guy architecture](https://claude.ai
 - `packages/kbs/testing` — kbs test kit: run one producer, or the engine on node:sqlite.
 - `packages/facts` — reply-guy's fact kinds.
 - `packages/producers` — reply-guy's producers, the ports they read X and the model through, and the registry.
-- `packages/auth` — Better Auth: email and password (no self sign-up), API keys, MCP OAuth and the dashboard's session cookie, with a minimal sign-in page; `whoIs(request)`.
+- `packages/auth` — Better Auth: Sign in with X (no self sign-up), API keys, MCP OAuth and the dashboard's session cookie, with a one-button sign-in page; `whoIs(request)`, and `xTokenFor(userId)`, the user's X token, refreshed when it expires.
 - `packages/api` — the commands (watch, unwatch, set_interest, inbox, mark, pull, status), as a JSON API and as MCP tools.
 - `packages/tool-x` — the X reader on X API v2 (app-only bearer token).
 - `packages/tool-model` — triage; v0 is a keyword stand-in.
@@ -29,8 +29,10 @@ pnpm install
 cd apps/worker
 printf 'BETTER_AUTH_SECRET=%s\n' "$(openssl rand -base64 32)" > .dev.vars
 echo 'X_BEARER_TOKEN=…' >> .dev.vars                     # your X app's bearer token (console.x.com)
+echo 'X_CLIENT_ID=…' >> .dev.vars                        # your X app's OAuth 2.0 client, for Sign in with X
+echo 'X_CLIENT_SECRET=…' >> .dev.vars
 pnpm db:migrate:local                                   # kbs and Better Auth tables in local D1
-pnpm user:create --email you@example.com --password '…' # no self sign-up; prints a first API key
+pnpm user:create --x yourhandle                         # no self sign-up; links your X account, prints a first API key
 pnpm dev                                                # builds the dashboard, then wrangler dev
 pnpm test                                               # from the repo root: every package
 ```
@@ -48,10 +50,12 @@ Deploy (Cloudflare account pinned in `apps/worker/wrangler.jsonc`; wrangler acts
 cd apps/worker
 npx wrangler d1 migrations apply reply-guy --remote   # when there is a new migration
 pnpm run deploy                                       # builds the dashboard, then wrangler deploy
-pnpm user:create --remote --email you@example.com --password '…'
+pnpm user:create --remote --x yourhandle
 ```
 
-Secrets live in Cloudflare (`wrangler secret put BETTER_AUTH_SECRET`, `X_BEARER_TOKEN`), not in `.dev.vars`.
+Secrets live in Cloudflare (`wrangler secret put BETTER_AUTH_SECRET`, `X_BEARER_TOKEN`, `X_CLIENT_ID`, `X_CLIENT_SECRET`), not in `.dev.vars`.
+
+Sign in with X needs the X app's OAuth 2.0 turned on (type Web App, Read) with the callback `<site>/api/auth/callback/twitter`, for the deployed site and for `http://localhost:8787`. Only X accounts made with `pnpm user:create --x` can sign in. An account from before Sign in with X moves over with `pnpm user:create --x yourhandle --email you@example.com`: same user, same space, no password.
 
 Migrations are generated: `pnpm db:schema` (kbs) and `pnpm db:auth-schema` (Better Auth) print the SQL for a new migration file.
 Without `X_BEARER_TOKEN`, every read from X fails and the job says so. Triage is a keyword stand-in until the model is designed. Nothing reads X on its own: call `pull`.

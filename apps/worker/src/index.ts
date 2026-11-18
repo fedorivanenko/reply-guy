@@ -19,8 +19,11 @@ import {
   createAuth,
   kyselyDatabase,
   SIGN_IN_PATH,
+  SIGN_IN_X_PATH,
   safeNext,
+  signInError,
   signInPage,
+  signInWithX,
   whoIs,
 } from "@reply-guy/auth";
 import { type NotifyPayload, registry } from "@reply-guy/producers";
@@ -44,6 +47,9 @@ export interface Env {
   BETTER_AUTH_SECRET: string;
   /** X's app-only bearer token; without it, reads from X fail and say so. */
   X_BEARER_TOKEN?: string;
+  /** The X app's OAuth 2.0 client, for Sign in with X; without it, nobody can sign in. */
+  X_CLIENT_ID?: string;
+  X_CLIENT_SECRET?: string;
   /** Vercel AI Gateway, for Jev's triage; without it, judging fails and says so. */
   AI_GATEWAY_API_KEY?: string;
   /** Web Push (VAPID) keys, base64url; without them, notifications fail and say so. */
@@ -109,6 +115,9 @@ function authFor(env: Env, request: Request) {
     database: kyselyDatabase(d1Store(env.DB).kysely),
     secret: env.BETTER_AUTH_SECRET,
     baseURL: new URL(request.url).origin,
+    ...(env.X_CLIENT_ID && env.X_CLIENT_SECRET
+      ? { x: { clientId: env.X_CLIENT_ID, clientSecret: env.X_CLIENT_SECRET } }
+      : {}),
   });
 }
 
@@ -154,12 +163,27 @@ export default {
       return oAuthDiscoveryMetadata(auth)(request);
     if (pathname === "/.well-known/oauth-protected-resource")
       return oAuthProtectedResourceMetadata(auth)(request);
-    if (request.method === "GET" && pathname === SIGN_IN_PATH) {
+    if (request.method === "GET" && pathname === SIGN_IN_X_PATH) {
+      if (!env.X_CLIENT_ID || !env.X_CLIENT_SECRET)
+        return Response.redirect(
+          new URL(
+            `${SIGN_IN_PATH}?error=x_unavailable`,
+            request.url,
+          ).toString(),
+          302,
+        );
       const next = safeNext(new URL(request.url).searchParams.get("next"));
+      return signInWithX(auth, request, next);
+    }
+    if (request.method === "GET" && pathname === SIGN_IN_PATH) {
+      const params = new URL(request.url).searchParams;
+      const next = safeNext(params.get("next"));
+      const error = signInError(params.get("error"));
       return new Response(
         signInPage({
-          action: `${AUTH_BASE_PATH}/sign-in/email`,
+          action: SIGN_IN_X_PATH,
           ...(next ? { next } : {}),
+          ...(error ? { error } : {}),
         }),
         {
           headers: { "content-type": "text/html; charset=utf-8" },
