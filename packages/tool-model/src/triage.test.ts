@@ -3,7 +3,12 @@ import { describe, it } from "node:test";
 import { revise } from "@kbs/skill";
 import type { Interest, Post } from "@reply-guy/facts";
 import { REV3, SKILL_ID, TRIAGE } from "@reply-guy/producers";
-import { type Fetch, jevTriage, unconfiguredTriage } from "./index.ts";
+import {
+  type Fetch,
+  gatewayCredits,
+  jevTriage,
+  unconfiguredTriage,
+} from "./index.ts";
 import {
   GOLDEN_KIND,
   GOLDEN_KIND_CHOICES,
@@ -278,5 +283,38 @@ describe("jev triage", () => {
       triage.fingerprint({ ...base, post: { ...post, text: "edited" } }),
     ];
     assert.equal(new Set(differ).size, 4);
+  });
+});
+
+describe("gatewayCredits", () => {
+  it("reads the AI Gateway balance, sent as strings, with the key", async () => {
+    const asked: string[] = [];
+    const read = await gatewayCredits({
+      apiKey: "k",
+      fetch: async (url, init) => {
+        asked.push(`${url} ${init.headers.authorization}`);
+        return {
+          status: 200,
+          json: async () => ({ balance: "3.79", total_used: "2.11" }),
+        };
+      },
+    })();
+    assert.deepEqual(read, { ok: true, value: { balance: 3.79, used: 2.11 } });
+    assert.deepEqual(asked, [
+      "https://ai-gateway.vercel.sh/v1/credits Bearer k",
+    ]);
+  });
+
+  it("says why when the gateway refuses", async () => {
+    const read = await gatewayCredits({
+      apiKey: "k",
+      fetch: async () => ({ status: 403, json: async () => ({}) }),
+    })();
+    assert.deepEqual(read, {
+      ok: false,
+      reason: "AI Gateway answered 403",
+      later: false,
+      retryAfterSeconds: null,
+    });
   });
 });

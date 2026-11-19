@@ -23,6 +23,32 @@ export interface Account {
   relevant: number;
   /** Your replies to the account in the last 30 days, and how many it answered. */
   replies?: { count: number; answered: number };
+  /**
+   * What it cost over the last 7 days (or since the watch began): reading it on X (estimated),
+   * judging its posts (as billed), a day on average and per relevant post.
+   */
+  cost?: {
+    days: number;
+    x: number;
+    model: number;
+    relevant: number;
+    perDay: number;
+    perRelevant: number | null;
+  };
+}
+
+/** What is left to spend on X and the AI Gateway, and what each dropped by since the day before. */
+export interface CreditsState {
+  x: {
+    total: number;
+    prepaid: number;
+    free: number;
+    freeExpires: string | null;
+  } | null;
+  ai: { balance: number; used: number } | null;
+  readAt: string;
+  problems: string[];
+  yesterday: { x: number | null; ai: number | null } | null;
 }
 
 export interface Job {
@@ -51,6 +77,9 @@ export interface TriageState {
 
 export interface StatusResult {
   watching: Account[];
+  /** Reading your own posts and mentions on X, over the last 7 days. */
+  yourPosts?: { x: number; perDay: number };
+  credits?: CreditsState | null;
   interest: Interest | null;
   triage: TriageState;
   /** How many browsers get notifications. */

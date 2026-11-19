@@ -10,9 +10,13 @@ import {
   type Reaction,
   type ReactionCounts,
   reactionKind,
+  type Usage,
+  usageKind,
+  X_PRICE,
 } from "@reply-guy/facts";
 import { z } from "zod";
 import { define, whenXFailed } from "./services.ts";
+import { addUsage } from "./spend.ts";
 import { newerId } from "./timeline.ts";
 
 /** The effect a newly found reply asks for: mark the post it answers as replied. */
@@ -34,11 +38,16 @@ const utcDay = (iso: string) => iso.slice(0, 10);
  */
 export const mineRead = define({
   name: "x.mine.read",
-  version: 1,
+  version: 2,
   label: "Read your own replies on X",
   description: `Reads your own posts on X, as you: records your replies (kept ${MY_REPLIES_DAYS} days) and their counts, once per UTC day for ${REACTION_DAYS} days, and marks each post you answered as replied.`,
   input: z.object({}),
-  produces: [kindId(mineKind), kindId(myReplyKind), kindId(reactionKind)],
+  produces: [
+    kindId(mineKind),
+    kindId(myReplyKind),
+    kindId(reactionKind),
+    kindId(usageKind),
+  ],
   source: () => "mine|me",
   mode: "queued",
   async run({ spaceId, previous, services, now }) {
@@ -107,6 +116,22 @@ export const mineRead = define({
       ok: true,
       facts: [
         newFact(mineKind, ME, mine, now),
+        newFact(
+          usageKind,
+          "mine",
+          addUsage(
+            previous.find((f) => isOf(f, usageKind))?.value as
+              | Usage
+              | undefined,
+            now,
+            {
+              posts: read.value.posts.length,
+              users: 0,
+              usd: read.value.posts.length * X_PRICE.owned,
+            },
+          ),
+          now,
+        ),
         ...kept.map((r) => newFact(myReplyKind, r.replyId, r, r.createdAt)),
         ...kept.flatMap((r) => {
           const reaction = reactions.get(r.replyId);

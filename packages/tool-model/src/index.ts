@@ -1,6 +1,6 @@
 import { digestOf } from "@kbs/core";
 import { check, questions, type Skill, skillId } from "@kbs/skill";
-import { REPLY_KINDS, type ReplyKind } from "@reply-guy/facts";
+import { type AiCredits, REPLY_KINDS, type ReplyKind } from "@reply-guy/facts";
 import {
   type Judged,
   REV3,
@@ -8,6 +8,7 @@ import {
   type Triage,
   type TriageQuery,
   type TriageVars,
+  type XRead,
 } from "@reply-guy/producers";
 import { DECISION_MODEL } from "./skill.ts";
 
@@ -155,6 +156,65 @@ export function jevTriage(options: JevTriageOptions): Triage {
         cost: num(Number(body?.provider_metadata?.gateway?.cost)),
       };
     },
+  };
+}
+
+/** The part of fetch a balance read uses. */
+export type GetFetch = (
+  url: string,
+  init: { headers: Record<string, string> },
+) => Promise<{ status: number; json(): Promise<unknown> }>;
+
+/**
+ * What is left on the AI Gateway: GET /v1/credits with the gateway key. Vercel sends both numbers
+ * as strings.
+ */
+export function gatewayCredits(options: {
+  apiKey: string;
+  fetch?: GetFetch;
+}): () => Promise<XRead<AiCredits>> {
+  return async () => {
+    const fetchFn =
+      options.fetch ??
+      ((globalThis as { fetch?: GetFetch }).fetch?.bind(
+        globalThis,
+      ) as GetFetch);
+    try {
+      const res = await fetchFn("https://ai-gateway.vercel.sh/v1/credits", {
+        headers: { authorization: `Bearer ${options.apiKey}` },
+      });
+      if (res.status !== 200)
+        return {
+          ok: false,
+          reason: `AI Gateway answered ${res.status}`,
+          later: res.status >= 500,
+          retryAfterSeconds: null,
+        };
+      const body = (await res.json().catch(() => null)) as {
+        balance?: unknown;
+        total_used?: unknown;
+      } | null;
+      const balance = Number(body?.balance);
+      const used = Number(body?.total_used);
+      if (!Number.isFinite(balance))
+        return {
+          ok: false,
+          reason: "AI Gateway sent no balance",
+          later: true,
+          retryAfterSeconds: null,
+        };
+      return {
+        ok: true,
+        value: { balance, used: Number.isFinite(used) ? used : 0 },
+      };
+    } catch (e) {
+      return {
+        ok: false,
+        reason: `AI Gateway could not be reached: ${e instanceof Error ? e.message : String(e)}`,
+        later: true,
+        retryAfterSeconds: null,
+      };
+    }
   };
 }
 

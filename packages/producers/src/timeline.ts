@@ -6,11 +6,15 @@ import {
   profileKind,
   type Timeline,
   timelineKind,
+  type Usage,
+  usageKind,
   WINDOW_HOURS,
   watchKind,
+  X_PRICE,
 } from "@reply-guy/facts";
 import { z } from "zod";
 import { define, whenXFailed } from "./services.ts";
+import { addUsage } from "./spend.ts";
 
 /**
  * A post as post@3 has it, whatever version recorded it: one read before post@3 has no author,
@@ -82,11 +86,16 @@ export function newerId(a: string | null, b: string | null): string | null {
  */
 export const timelineRead = define({
   name: "x.timeline.read",
-  version: 4,
+  version: 5,
   label: "Read an account's new posts",
   description: `Reads a watched account's posts since the last read, and records its timeline and each post of the last ${WINDOW_HOURS}h since the watch began (reposts left out).`,
   input: z.object({ accountId: z.string().min(1) }),
-  produces: [kindId(timelineKind), kindId(postKind), kindId(profileKind)],
+  produces: [
+    kindId(timelineKind),
+    kindId(postKind),
+    kindId(profileKind),
+    kindId(usageKind),
+  ],
   source: ({ accountId }) => `timeline|${accountId}`,
   reads: ({ accountId }) => [ref(watchKind, accountId)],
   mode: "queued",
@@ -113,11 +122,13 @@ export const timelineRead = define({
       | Profile
       | undefined;
     let profile = lastProfile ?? null;
+    let profileRead = false;
     if (
       !profile ||
       Date.parse(now) - Date.parse(profile.readAt) >= PROFILE_DAYS * 86_400_000
     ) {
       const got = await services.x.profile(input.accountId);
+      profileRead = got.ok;
       if (got.ok && got.value)
         profile = { accountId: input.accountId, ...got.value, readAt: now };
     }
@@ -163,6 +174,18 @@ export const timelineRead = define({
       .filter((p) => Date.parse(p.createdAt) >= Date.parse(windowStart))
       .sort((a, b) => (newerId(a.id, b.id) === a.id ? -1 : 1));
 
+    // What X bills for this read: each post it returned and each quoted post with it, the profile.
+    const billed =
+      read.value.length + read.value.filter((p) => p.quoted).length;
+    const usage = addUsage(
+      previous.find((f) => isOf(f, usageKind))?.value as Usage | undefined,
+      now,
+      {
+        posts: billed,
+        users: profileRead ? 1 : 0,
+        usd: billed * X_PRICE.post + (profileRead ? X_PRICE.user : 0),
+      },
+    );
     const timeline: Timeline = {
       accountId: input.accountId,
       newestId,
@@ -172,6 +195,7 @@ export const timelineRead = define({
       ok: true,
       facts: [
         newFact(timelineKind, input.accountId, timeline, now),
+        newFact(usageKind, input.accountId, usage, now),
         ...(profile
           ? [newFact(profileKind, input.accountId, profile, profile.readAt)]
           : []),

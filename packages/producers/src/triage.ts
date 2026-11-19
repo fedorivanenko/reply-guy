@@ -95,6 +95,7 @@ export const postTriage = define({
       skill: skillId(wordingIn(active)),
       answers: answer.answers,
       asked,
+      cost: answer.cost,
     };
     return {
       ok: true,

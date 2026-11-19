@@ -3,11 +3,14 @@ import { describe, it } from "node:test";
 import { skillActiveKind } from "@kbs/skill";
 import { factIn, factsOf, runProducer, TEST_NOW } from "@kbs/testing";
 import {
+  type AiCredits,
   answerKind,
+  creditsKind,
   type Inbox,
   type Interest,
   inboxKind,
   interestKind,
+  judgingKind,
   KINDS,
   labelKind,
   ME,
@@ -25,16 +28,21 @@ import {
   pushSubscriptionKind,
   reactionKind,
   timelineKind,
+  usageKind,
   type Verdict,
   verdictKind,
   type Watch,
   watchKind,
+  type XCredits,
 } from "@reply-guy/facts";
 import {
+  addUsage,
   announcement,
   answerMatch,
+  creditsRead,
   inbox,
   interestSet,
+  judgingTally,
   labelRecord,
   type MyPost,
   mentionsRead,
@@ -86,6 +94,8 @@ function fakeServices(
     score?: number;
     kind?: "give_view" | "ask_craft" | "share_story" | "show_up" | null;
     failed?: string;
+    xCredits?: XRead<XCredits>;
+    aiCredits?: XRead<AiCredits>;
   } = {},
 ): { services: Services; calls: Calls } {
   const calls: Calls = {
@@ -155,6 +165,15 @@ function fakeServices(
             cost: 0.0001,
           };
         },
+      },
+      credits: {
+        x: async () =>
+          opts.xCredits ?? {
+            ok: true,
+            value: { total: 18.4, prepaid: 0, free: 18.4, freeExpires: null },
+          },
+        ai: async () =>
+          opts.aiCredits ?? { ok: true, value: { balance: 3.79, used: 2.11 } },
       },
     },
   };
@@ -232,8 +251,9 @@ const valuesOf = (
 // --- tests -----------------------------------------------------------------------------------
 
 describe("registry", () => {
-  it("holds the eleven producers and builds timelines, verdicts and your own posts", () => {
-    assert.equal(registry.producers.size, 13);
+  it("holds the producers and builds timelines, verdicts, your own posts and credits", () => {
+    assert.equal(registry.producers.size, 15);
+    assert.equal(registry.builder("credits")?.producer, "credits.read");
     assert.equal(registry.builder("timeline")?.producer, "x.timeline.read");
     assert.equal(registry.builder("verdict")?.producer, "post.triage");
     assert.equal(registry.builder("mine")?.producer, "x.mine.read");
@@ -701,6 +721,7 @@ describe("post.triage", () => {
         skill: "post.triage@2/rev3",
         answers: { raw: true },
         asked: "102|post 102||seed",
+        cost: 0.0001,
       },
     ]);
     assert.equal(result.ok === true && result.cost, 0.0001);
@@ -1669,5 +1690,180 @@ describe("answer.match", () => {
       facts: [mention("301", "42")],
     });
     assert.deepEqual(valuesOf(result, answerKind), []);
+  });
+});
+
+describe("spending", () => {
+  it("adds a read to today, and forgets days older than a week", () => {
+    const before = {
+      days: [
+        { day: "2025-12-20", posts: 9, users: 0, usd: 0.045 },
+        { day: TEST_NOW.slice(0, 10), posts: 2, users: 0, usd: 0.01 },
+      ],
+    };
+    assert.deepEqual(
+      addUsage(before, TEST_NOW, { posts: 3, users: 1, usd: 0.025 }).days,
+      [{ day: TEST_NOW.slice(0, 10), posts: 5, users: 1, usd: 0.035 }],
+    );
+  });
+
+  it("x.timeline.read counts each post, quote and profile X bills", async () => {
+    const quoted = {
+      id: "900",
+      author: "bob",
+      text: "q",
+      name: null,
+      avatar: null,
+      verified: false,
+      createdAt: null,
+      entities: null,
+      media: [],
+    };
+    const post = (id: string, q = false): XPost => ({
+      id,
+      text: `post ${id}`,
+      type: q ? "quote" : "original",
+      author: null,
+      entities: null,
+      media: [],
+      quoted: q ? quoted : null,
+      inReplyToId: null,
+      metrics: null,
+      createdAt: hoursAgo(1),
+    });
+    const result = await runProducer(timelineRead, {
+      input: { accountId: "42" },
+      kinds: KINDS,
+      facts: [factIn(watchKind, "42", watch())],
+      services: fakeServices({
+        posts: { ok: true, value: [post("101"), post("102", true)] },
+        profile: {
+          ok: true,
+          value: { handle: "alice", name: null, avatar: null, verified: false },
+        },
+      }).services,
+    });
+    assert.deepEqual(valuesOf(result, usageKind), [
+      {
+        days: [{ day: TEST_NOW.slice(0, 10), posts: 3, users: 1, usd: 0.025 }],
+      },
+    ]);
+  });
+
+  const post = (id: string, accountId: string) =>
+    factIn(postKind, id, {
+      id,
+      accountId,
+      handle: accountId === "42" ? "alice" : "bob",
+      url: `https://x.com/a/status/${id}`,
+      text: id,
+      type: "original" as const,
+      author: null,
+      entities: null,
+      media: [],
+      quoted: null,
+      inReplyToId: null,
+      metrics: null,
+      createdAt: hoursAgo(1),
+    });
+  const verdict = (
+    id: string,
+    relevant: boolean,
+    asked: string,
+    cost: number | null,
+  ) =>
+    factIn(verdictKind, id, {
+      relevant,
+      score: relevant ? 0.9 : 0.1,
+      kind: relevant ? ("give_view" as const) : null,
+      suggested: null,
+      why: "",
+      skill: "s",
+      answers: null,
+      asked,
+      cost,
+    });
+
+  it("judging.tally counts each judgement once per account, and each relevant post once", async () => {
+    const facts = [
+      post("101", "42"),
+      post("102", "42"),
+      post("201", "7"),
+      verdict("101", true, "a", 0.002),
+      verdict("102", false, "a", 0.002),
+      verdict("201", false, "a", null),
+    ];
+    const first = await runProducer(judgingTally, {
+      input: {},
+      kinds: KINDS,
+      facts,
+    });
+    const day = TEST_NOW.slice(0, 10);
+    assert.deepEqual(valuesOf(first, judgingKind), [
+      {
+        days: [{ day, judged: 2, relevant: 1, usd: 0.004 }],
+        counted: ["101|a", "102|a"],
+        relevantCounted: ["101"],
+      },
+      {
+        days: [{ day, judged: 1, relevant: 0, usd: 0 }],
+        counted: ["201|a"],
+        relevantCounted: [],
+      },
+    ]);
+
+    // Run again with 102 asked anew (now relevant), and 101 gone with its post.
+    const again = await runProducer(judgingTally, {
+      input: {},
+      kinds: KINDS,
+      facts: [post("102", "42"), verdict("102", true, "b", 0.003)],
+      previous: factsOf(first).filter((f) => f.key === "42"),
+    });
+    assert.deepEqual(valuesOf(again, judgingKind), [
+      {
+        days: [{ day, judged: 3, relevant: 2, usd: 0.007 }],
+        counted: ["102|b"],
+        relevantCounted: ["102"],
+      },
+    ]);
+  });
+
+  it("credits.read keeps what is left and each day's first balance, and says what it could not read", async () => {
+    const yesterday = new Date(Date.parse(TEST_NOW) - 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    const result = await runProducer(creditsRead, {
+      input: {},
+      kinds: KINDS,
+      previous: [
+        factIn(creditsKind, ME, {
+          x: null,
+          ai: null,
+          problems: [],
+          readAt: hoursAgo(20),
+          days: [{ day: yesterday, x: 19, ai: 4 }],
+        }),
+      ],
+      services: fakeServices({
+        aiCredits: {
+          ok: false,
+          reason: "AI Gateway answered 403",
+          later: false,
+          retryAfterSeconds: null,
+        },
+      }).services,
+    });
+    assert.deepEqual(valuesOf(result, creditsKind), [
+      {
+        x: { total: 18.4, prepaid: 0, free: 18.4, freeExpires: null },
+        ai: null,
+        problems: ["AI Gateway: AI Gateway answered 403"],
+        readAt: TEST_NOW,
+        days: [
+          { day: yesterday, x: 19, ai: 4 },
+          { day: TEST_NOW.slice(0, 10), x: 18.4, ai: null },
+        ],
+      },
+    ]);
   });
 });

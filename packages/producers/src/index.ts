@@ -7,6 +7,7 @@ import { answerMatch, mentionsRead } from "./mentions.ts";
 import { mineRead } from "./mine.ts";
 import { pushNotify, pushSubscribe } from "./push.ts";
 import type { Services } from "./services.ts";
+import { creditsRead, judgingTally } from "./spend.ts";
 import { timelineRead } from "./timeline.ts";
 import { postTriage } from "./triage.ts";
 
@@ -28,6 +29,7 @@ export { mineRead, REPLIED_EFFECT, type RepliedPayload } from "./mine.ts";
 export * from "./push.ts";
 export * from "./services.ts";
 export * from "./skill.ts";
+export { addUsage, creditsRead, judgingTally } from "./spend.ts";
 export {
   newerId,
   PROFILE_DAYS,
@@ -54,6 +56,8 @@ export const registry = defineRegistry<Services>({
     mineRead,
     mentionsRead,
     answerMatch,
+    judgingTally,
+    creditsRead,
   ],
   builders: {
     timeline: {
@@ -63,5 +67,6 @@ export const registry = defineRegistry<Services>({
     verdict: { producer: postTriage.name, input: (postId) => ({ postId }) },
     mine: { producer: mineRead.name, input: () => ({}) },
     mentions: { producer: mentionsRead.name, input: () => ({}) },
+    credits: { producer: creditsRead.name, input: () => ({}) },
   },
 });

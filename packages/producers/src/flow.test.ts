@@ -43,6 +43,13 @@ function world() {
         },
       }),
     },
+    credits: {
+      x: async () => ({
+        ok: true,
+        value: { total: 10, prepaid: 10, free: 0, freeExpires: null },
+      }),
+      ai: async () => ({ ok: true, value: { balance: 5, used: 1 } }),
+    },
     triage: {
       fingerprint: ({ post, interest }) =>
         `${post.id}|${post.text}|${interest.me}|${interest.topics.join(",")}`,

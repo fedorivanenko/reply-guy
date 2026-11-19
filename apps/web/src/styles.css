@@ -73,8 +73,17 @@ nav a.active {
   color: var(--fg);
   border-bottom-color: var(--accent);
 }
+nav .credits {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.85em;
+  font-variant-numeric: tabular-nums;
+}
 nav .link {
   margin-left: auto;
+}
+nav .credits + .link {
+  margin-left: 0;
 }
 main {
   max-width: 880px;

@@ -1,12 +1,14 @@
 import { defineProducer, type Produced, type Producer } from "@kbs/core";
 import type { Skill } from "@kbs/skill";
 import type {
+  AiCredits,
   Interest,
   Post,
   PostAuthor,
   PostEntities,
   PostMedia,
   ReplyKind,
+  XCredits,
 } from "@reply-guy/facts";
 import type { z } from "zod";
 
@@ -159,10 +161,17 @@ export interface Triage {
   fingerprint(query: TriageQuery): string;
 }
 
+/** What is left to spend, as each service reports it. */
+export interface Balances {
+  x(): Promise<XRead<XCredits>>;
+  ai(): Promise<XRead<AiCredits>>;
+}
+
 export interface Services {
   x: XReader;
   me: MyX;
   triage: Triage;
+  credits: Balances;
 }
 
 /** defineProducer, with reply-guy's services. */

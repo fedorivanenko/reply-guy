@@ -1,7 +1,16 @@
 import { type Auth, xTokenFor } from "@reply-guy/auth";
 import type { MyX, Services, XReader } from "@reply-guy/producers";
-import { jevTriage, unconfiguredTriage } from "@reply-guy/tool-model";
-import { myMentionsReader, myPostsReader, xReader } from "@reply-guy/tool-x";
+import {
+  gatewayCredits,
+  jevTriage,
+  unconfiguredTriage,
+} from "@reply-guy/tool-model";
+import {
+  myMentionsReader,
+  myPostsReader,
+  xCredits,
+  xReader,
+} from "@reply-guy/tool-x";
 
 // What producers reach the outside world through. X is read with the app's bearer token
 // (X_BEARER_TOKEN); posts are judged by Jev through Vercel AI Gateway (AI_GATEWAY_API_KEY). Both are
@@ -66,5 +75,16 @@ export function servicesFor(
     triage: env.AI_GATEWAY_API_KEY
       ? jevTriage({ apiKey: env.AI_GATEWAY_API_KEY })
       : unconfiguredTriage("No AI Gateway key: set AI_GATEWAY_API_KEY"),
+    credits: {
+      x: env.X_BEARER_TOKEN
+        ? xCredits({ bearerToken: env.X_BEARER_TOKEN })
+        : async () => NO_TOKEN,
+      ai: env.AI_GATEWAY_API_KEY
+        ? gatewayCredits({ apiKey: env.AI_GATEWAY_API_KEY })
+        : async () => ({
+            ...NO_TOKEN,
+            reason: "No AI Gateway key: set AI_GATEWAY_API_KEY",
+          }),
+    },
   };
 }

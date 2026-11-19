@@ -9,12 +9,16 @@ import {
 import { type SkillActive, skillActiveKind, skillId } from "@kbs/skill";
 import {
   type Answer,
+  type Credits,
   type Inbox,
   type Interest,
+  type Judging,
   ME,
   type MyReply,
   notForMeReason,
+  SPEND_DAYS,
   type Timeline,
+  type Usage,
   type Verdict,
   type Watch,
   WINDOW_HOURS,
@@ -253,6 +257,7 @@ export async function pullSpace(
     : [
         { kind: "mine", key: ME },
         { kind: "mentions", key: ME },
+        { kind: "credits", key: ME },
       ];
   if (chosen.length === 0 && mine.length === 0)
     return { jobId: null, accounts: [] };
@@ -296,6 +301,56 @@ function perDay(posts: number, since: string, readAt: string): number {
   return Math.round((posts / days) * 10) / 10;
 }
 
+const round = (usd: number) => Math.round(usd * 10_000) / 10_000;
+
+/**
+ * What an account has cost over the last SPEND_DAYS (or since the watch began, a day at least):
+ * reading it on X (estimated from what X returned) and judging its posts (as the triage reported),
+ * a day on average, and per relevant post.
+ */
+function costOf(
+  usage: Usage | undefined,
+  judging: Judging | undefined,
+  since: string,
+  now: number,
+) {
+  const sum = (days: { usd: number }[] | undefined) =>
+    (days ?? []).reduce((n, d) => n + d.usd, 0);
+  const x = sum(usage?.days);
+  const model = sum(judging?.days);
+  const relevant = (judging?.days ?? []).reduce((n, d) => n + d.relevant, 0);
+  const days = Math.min(
+    SPEND_DAYS,
+    Math.max(1, (now - Date.parse(since)) / 86_400_000),
+  );
+  return {
+    days: Math.round(days * 10) / 10,
+    x: round(x),
+    model: round(model),
+    relevant,
+    perDay: round((x + model) / days),
+    perRelevant: relevant ? round((x + model) / relevant) : null,
+  };
+}
+
+/** What is left on X and the AI Gateway, and what each balance dropped by since the day before. */
+function creditsOf(c: Credits | null) {
+  if (!c) return null;
+  const [before, today] = c.days.slice(-2);
+  const drop = (a: number | null, b: number | null) =>
+    a !== null && b !== null && a >= b ? round(a - b) : null;
+  return {
+    x: c.x,
+    ai: c.ai,
+    readAt: c.readAt,
+    problems: c.problems,
+    yesterday:
+      before && today
+        ? { x: drop(before.x, today.x), ai: drop(before.ai, today.ai) }
+        : null,
+  };
+}
+
 /** The job that last pulled an account's timeline, if any of the recent ones did. */
 const lastPullOf = (jobs: JobRow[], accountId: string) =>
   jobs.find(
@@ -307,20 +362,33 @@ const lastPullOf = (jobs: JobRow[], accountId: string) =>
 export const status = command({
   name: "status",
   description:
-    "Show what is watched and whether it is worth it: for each account its last read and last pull, how many posts a day it makes and how many of them were relevant to you (over the last 48 hours, or since the watch began), how many times you replied to it in the last 30 days and how many of those it answered, your interest, and recent jobs. Use it to decide what to unwatch. With a job id, show that job: whether it finished and what it did.",
+    "Show what is watched and whether it is worth it: for each account its last read and last pull, how many posts a day it makes and how many of them were relevant to you (over the last 48 hours, or since the watch began), how many times you replied to it in the last 30 days and how many of those it answered, what it costs a day and per relevant post (last 7 days: X reads estimated, judging as billed), the credits left on X and the AI Gateway, your interest, and recent jobs. Use it to decide what to unwatch. With a job id, show that job: whether it finished and what it did.",
   props: z.object({ jobId: z.string().optional() }),
   run: async (ctx, p) => {
     const space = spaceOf(ctx.userId);
     if (p.jobId) return { job: await ctx.engine.job(space, p.jobId) };
-    const [watches, timelines, verdicts, jobs, replies, answers] =
-      await Promise.all([
-        ctx.engine.facts(space, "watch"),
-        ctx.engine.facts(space, "timeline"),
-        ctx.engine.facts(space, "verdict"),
-        ctx.engine.jobs(space, 50),
-        ctx.engine.facts(space, "reply"),
-        ctx.engine.facts(space, "answer"),
-      ]);
+    const [
+      watches,
+      timelines,
+      verdicts,
+      jobs,
+      replies,
+      answers,
+      usages,
+      judgings,
+    ] = await Promise.all([
+      ctx.engine.facts(space, "watch"),
+      ctx.engine.facts(space, "timeline"),
+      ctx.engine.facts(space, "verdict"),
+      ctx.engine.jobs(space, 50),
+      ctx.engine.facts(space, "reply"),
+      ctx.engine.facts(space, "answer"),
+      ctx.engine.facts(space, "usage"),
+      ctx.engine.facts(space, "judging"),
+    ]);
+    const now = Date.now();
+    const usageOf = (key: string) =>
+      usages.find((u) => u.key === key)?.value as Usage | undefined;
     const answered = new Set(answers.map((a) => (a.value as Answer).replyId));
     const relevant = new Set(
       verdicts.filter((v) => (v.value as Verdict).relevant).map((v) => v.key),
@@ -344,6 +412,15 @@ export const status = command({
         posts: posts.length,
         postsPerDay: read ? perDay(posts.length, v.since, read.at) : null,
         relevant: posts.filter((p) => relevant.has(p.id)).length,
+        // What it cost over the last SPEND_DAYS: reading it, judging it, per relevant post.
+        cost: costOf(
+          usageOf(v.accountId),
+          judgings.find((j) => j.key === v.accountId)?.value as
+            | Judging
+            | undefined,
+          v.since,
+          now,
+        ),
         // Your replies to the account (kept 30 days), and how many it answered.
         replies: (() => {
           const to = replies
@@ -364,8 +441,22 @@ export const status = command({
       TRIAGE_PRODUCER,
     );
     const wording = active?.skill ?? REV3;
+    // Reading your own posts and mentions: owned reads, no one account's.
+    const yours = ["mine", "mentions"].flatMap((k) => usageOf(k)?.days ?? []);
+    const firstDay = yours.map((d) => d.day).sort()[0];
+    const yourDays = firstDay
+      ? Math.min(
+          SPEND_DAYS,
+          Math.max(1, (now - Date.parse(firstDay)) / 86_400_000),
+        )
+      : 1;
+    const yourUsd = yours.reduce((n, d) => n + d.usd, 0);
     return {
       watching,
+      yourPosts: { x: round(yourUsd), perDay: round(yourUsd / yourDays) },
+      credits: creditsOf(
+        (await currentValue<Credits>(ctx, "credits", ME)) ?? null,
+      ),
       interest,
       // How many browsers get notifications.
       notifications: {
@@ -408,8 +499,10 @@ export const status = command({
       relevant: number;
       posts: number;
       replies?: { count: number; answered: number };
+      cost?: { perDay: number; perRelevant: number | null };
     }[];
     const interest = r.interest as Interest | null;
+    const usd = (n: number) => `$${n < 0.1 ? n.toFixed(3) : n.toFixed(2)}`;
     const lines = watching.map((w) => {
       const problem = w.lastPull?.failed
         ? ` — last pull failed: ${w.lastPull.reasons.at(-1) ?? "unknown"}`
@@ -421,12 +514,37 @@ export const status = command({
       const replied = w.replies?.count
         ? `; you replied ${w.replies.count}×, ${w.replies.answered} answered`
         : "";
-      return `- @${w.handle}: ${rate}${replied}; last read ${w.lastRead ?? "never"}${problem}`;
+      const perRelevant =
+        w.cost?.perRelevant == null
+          ? ""
+          : `, ${usd(w.cost.perRelevant)} per relevant post`;
+      const cost = w.cost
+        ? `; costs ${usd(w.cost.perDay)}/day${perRelevant}`
+        : "";
+      return `- @${w.handle}: ${rate}${replied}${cost}; last read ${w.lastRead ?? "never"}${problem}`;
     });
     return [
       watching.length
         ? `Watching ${watching.length}:\n${lines.join("\n")}`
         : "Watching nobody yet.",
+      (() => {
+        const y = r.yourPosts as { perDay: number } | undefined;
+        return y ? `Your posts and mentions: ${usd(y.perDay)}/day.` : "";
+      })(),
+      (() => {
+        const c = r.credits as ReturnType<typeof creditsOf> | undefined;
+        if (!c) return "Credits: not read yet.";
+        const left = [
+          c.x ? `X ${usd(c.x.total)}` : null,
+          c.ai ? `AI Gateway ${usd(c.ai.balance)}` : null,
+        ].filter(Boolean);
+        const fmt = (n: number | null) => (n === null ? "?" : usd(n));
+        const spent = c.yesterday
+          ? ` Since yesterday: X ${fmt(c.yesterday.x)}, AI ${fmt(c.yesterday.ai)}.`
+          : "";
+        const problems = c.problems.length ? ` (${c.problems.join("; ")})` : "";
+        return `Credits left: ${left.join(", ") || "unknown"}.${spent}${problems}`;
+      })(),
       interest
         ? `Interest: ${interest.topics.length ? interest.topics.join(", ") : "any topic"} (threshold ${interest.threshold}${interest.pinThreshold ? ", kept" : ""}).`
         : "No interest set yet.",

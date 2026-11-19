@@ -12,7 +12,13 @@ import { lazy, StrictMode, Suspense, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { signOut } from "./api.ts";
 import { registerServiceWorker, watchInTab } from "./push.ts";
-import { AccountsView, InboxView, InterestView, JobsView } from "./views.tsx";
+import {
+  AccountsView,
+  Credits,
+  InboxView,
+  InterestView,
+  JobsView,
+} from "./views.tsx";
 import "./styles.css";
 
 // reply-guy's dashboard: a single-page app on the worker's own origin. Four views over the same
@@ -34,6 +40,7 @@ function Layout() {
         <Link to="/accounts">Accounts</Link>
         <Link to="/interest">Interest</Link>
         <Link to="/jobs">Jobs</Link>
+        <Credits />
         <button type="button" className="link" onClick={() => void signOut()}>
           Sign out
         </button>

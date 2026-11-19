@@ -186,6 +186,14 @@ function build(scenario: Scenario): World {
             posts: 20,
             postsPerDay: 1.4,
             relevant: 12,
+            cost: {
+              days: 2.1,
+              x: 0.155,
+              model: 0.021,
+              relevant: 12,
+              perDay: 0.0838,
+              perRelevant: 0.0147,
+            },
           }),
         ],
         interest: INTEREST,
@@ -349,6 +357,14 @@ export function mockBackend(
         tuned: world.triage.tuned && !world.interest?.pinThreshold,
       },
       recentJobs: world.jobs,
+      yourPosts: { x: 0.031, perDay: 0.0148 },
+      credits: {
+        x: { total: 18.42, prepaid: 0, free: 18.42, freeExpires: null },
+        ai: { balance: 3.79, used: 2.11 },
+        readAt: new Date(Date.now() - 4 * 60_000).toISOString(),
+        problems: [],
+        yesterday: { x: 0.41, ai: 0.06 },
+      },
     }),
     mark: (p) => {
       if (p.postId === "9001") {

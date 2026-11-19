@@ -11,10 +11,14 @@ import {
   myReplyKind,
   profileKind,
   pushSubscriptionKind,
+  type Usage,
+  usageKind,
+  X_PRICE,
 } from "@reply-guy/facts";
 import { z } from "zod";
 import type { NotifyPayload } from "./push.ts";
 import { define, whenXFailed } from "./services.ts";
+import { addUsage } from "./spend.ts";
 import { newerId } from "./timeline.ts";
 
 const DAY = 86_400_000;
@@ -29,11 +33,11 @@ export const ANNOUNCE_HOURS = 24;
  */
 export const mentionsRead = define({
   name: "x.mentions.read",
-  version: 1,
+  version: 2,
   label: "Read the replies to your posts on X",
   description: `Reads your mentions on X, as you, and records the replies to your posts among them (kept ${MY_REPLIES_DAYS} days).`,
   input: z.object({}),
-  produces: [kindId(mentionsKind), kindId(mentionKind)],
+  produces: [kindId(mentionsKind), kindId(mentionKind), kindId(usageKind)],
   source: () => "mentions|me",
   mode: "queued",
   async run({ spaceId, previous, services, now }) {
@@ -76,6 +80,22 @@ export const mentionsRead = define({
       ok: true,
       facts: [
         newFact(mentionsKind, ME, { accountId: me, newestId }, now),
+        newFact(
+          usageKind,
+          "mentions",
+          addUsage(
+            previous.find((f) => isOf(f, usageKind))?.value as
+              | Usage
+              | undefined,
+            now,
+            {
+              posts: read.value.posts.length,
+              users: 0,
+              usd: read.value.posts.length * X_PRICE.owned,
+            },
+          ),
+          now,
+        ),
         ...kept.map((m) => newFact(mentionKind, m.mentionId, m, m.createdAt)),
       ],
     };

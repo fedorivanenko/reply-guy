@@ -1,4 +1,4 @@
-import type { PostEntities, PostMedia } from "@reply-guy/facts";
+import type { PostEntities, PostMedia, XCredits } from "@reply-guy/facts";
 import type { MyPost, XPost, XRead, XReader } from "@reply-guy/producers";
 
 // The XReader port on X API v2, with an app-only bearer token. Reads only.
@@ -106,6 +106,38 @@ type Failed = Extract<XRead<never>, { ok: false }>;
 export function xReader(options: XReaderOptions): XReader {
   const get = getter(options);
   return readerOn((path, params) => get(path, params, options.bearerToken));
+}
+
+/**
+ * What is left to spend on the X developer account that owns the app: GET /2/usage/credits with
+ * the app's bearer token. Total is what can be spent (prepaid plus free, never under 0).
+ */
+export function xCredits(options: XReaderOptions) {
+  const get = getter(options);
+  return async (): Promise<XRead<XCredits>> => {
+    const r = await get("/2/usage/credits", {}, options.bearerToken);
+    if (!r.ok) return r;
+    const d = (r.body as { data?: XCreditsBody } | null)?.data;
+    if (!d || typeof d.total_balance !== "number")
+      return failed("X sent no credit balance", true, null);
+    return {
+      ok: true,
+      value: {
+        total: d.total_balance,
+        prepaid: d.prepaid_balance ?? 0,
+        free: d.free_balance ?? 0,
+        freeExpires:
+          d.free_grants?.find((g) => g.expires_at)?.expires_at ?? null,
+      },
+    };
+  };
+}
+
+interface XCreditsBody {
+  total_balance?: number;
+  prepaid_balance?: number;
+  free_balance?: number;
+  free_grants?: { amount: number; expires_at?: string }[];
 }
 
 /** What an owned read asks for: the user's token and account, and where to start. */

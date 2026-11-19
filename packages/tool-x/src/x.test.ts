@@ -4,6 +4,7 @@ import {
   type Fetch,
   myMentionsReader,
   myPostsReader,
+  xCredits,
   xReader,
 } from "./index.ts";
 
@@ -550,5 +551,44 @@ describe("myMentionsReader", () => {
         },
       ],
     });
+  });
+});
+
+describe("xCredits", () => {
+  it("reads the balance left with the app's token, and the soonest free grant's expiry", async () => {
+    const calls: Call[] = [];
+    const fetch: Fetch = async (url, init) => {
+      const u = new URL(url);
+      calls.push({
+        path: u.pathname,
+        params: Object.fromEntries(u.searchParams),
+        auth: init.headers.authorization,
+      });
+      return {
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          data: {
+            total_balance: 18.4,
+            prepaid_balance: -1.6,
+            free_balance: 20,
+            free_grants: [{ amount: 20, expires_at: "2027-01-01T00:00:00Z" }],
+          },
+        }),
+      };
+    };
+    const read = await xCredits({ bearerToken: "app", fetch })();
+    assert.deepEqual(read, {
+      ok: true,
+      value: {
+        total: 18.4,
+        prepaid: -1.6,
+        free: 20,
+        freeExpires: "2027-01-01T00:00:00Z",
+      },
+    });
+    assert.deepEqual(calls, [
+      { path: "/2/usage/credits", params: {}, auth: "Bearer app" },
+    ]);
   });
 });

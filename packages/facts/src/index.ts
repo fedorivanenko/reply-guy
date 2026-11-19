@@ -357,10 +357,14 @@ export const verdictKind = defineKind({
      * the same fingerprint again means the same answer, so a new cut-off alone asks nothing.
      */
     asked: z.string().nullable(),
+    /** What asking cost (USD), as the triage reported it; null when reused or unreported. */
+    cost: z.number().nullable().optional(),
   }),
   freshness: "never",
-  // A nudged score does not change the inbox; the decision, its rank and the kind do.
-  digest: (v) => digestOf([v.relevant, Math.round(v.score * 20), v.kind]),
+  // A nudged score does not change the inbox; the decision, its rank and the kind do. A new
+  // question does too, so what asking it cost is counted.
+  digest: (v) =>
+    digestOf([v.relevant, Math.round(v.score * 20), v.kind, v.asked]),
 });
 
 /** Why a post was not for you: a fixed list, so the triage's learning can count them. */
@@ -530,6 +534,115 @@ export type ReactionCounts = z.output<typeof reactionCounts>;
 export type Verdict = z.output<typeof verdictKind.value>;
 export type Inbox = z.output<typeof inboxKind.value>;
 
+/** How many days of spending are kept: the window cost is reported over. */
+export const SPEND_DAYS = 7;
+
+/** What X charges per resource read (USD), as its pricing page lists them. */
+export const X_PRICE = {
+  /** A post, or a quoted post that comes with it. */
+  post: 0.005,
+  /** A user object: a profile. */
+  user: 0.01,
+  /** A post read as its owner, on /2/users/{you}/…, by the owner of the X app. */
+  owned: 0.001,
+} as const;
+
+/** One UTC day of reads from X: what came back, and what it costs at X_PRICE. */
+const usageDay = z.object({
+  /** "2026-11-19" */
+  day: z.string(),
+  posts: count,
+  users: count,
+  usd: z.number().min(0),
+});
+
+/**
+ * What one read from X has cost, per UTC day, for the last SPEND_DAYS: an estimate from what X
+ * returned, at X_PRICE (X bills a resource once a UTC day, so re-reads may cost less). Keyed by
+ * the watched account's id, or "mine" / "mentions" for your own posts and your mentions.
+ */
+export const usageKind = defineKind({
+  name: "usage",
+  version: 1,
+  label: "What reading X has cost",
+  value: z.object({ days: z.array(usageDay) }),
+  freshness: "never",
+  digest: (v) => digestOf(v.days.map((d) => [d.day, d.posts, d.users])),
+});
+
+/** One UTC day of a watched account's judgements: how many, how many relevant, what they cost. */
+const judgingDay = z.object({
+  day: z.string(),
+  judged: count,
+  relevant: count,
+  usd: z.number().min(0),
+});
+
+/**
+ * What judging a watched account's posts has cost, per UTC day, for the last SPEND_DAYS, as the
+ * triage reported it. Kept apart from the verdicts, which leave with their posts after
+ * WINDOW_HOURS. Keyed by the account's id.
+ */
+export const judgingKind = defineKind({
+  name: "judging",
+  version: 1,
+  label: "What judging an account's posts has cost",
+  value: z.object({
+    days: z.array(judgingDay),
+    /** The judgements already counted ("<postId>|<asked>"), while their verdicts are still there. */
+    counted: z.array(z.string()),
+    /** The posts already counted as relevant, while their verdicts are still there. */
+    relevantCounted: z.array(z.string()),
+  }),
+  freshness: "never",
+  digest: (v) => digestOf(v.days.map((d) => [d.day, d.judged, d.relevant])),
+});
+
+/** A balance as one service reports it, in USD. */
+const xCredits = z.object({
+  /** What can be spent: prepaid plus free, never under 0. */
+  total: z.number(),
+  prepaid: z.number(),
+  free: z.number(),
+  /** When the soonest free grant runs out; null when none does. */
+  freeExpires: isoDate.nullable(),
+});
+const aiCredits = z.object({ balance: z.number(), used: z.number() });
+
+/**
+ * What is left to spend on X and on the AI Gateway, as last read (each pull), and the first balance
+ * of each UTC day for the last SPEND_DAYS: what was spent from one day to the next (less any top-up).
+ * A balance that could not be read is null, with the reason. Keyed ME.
+ */
+export const creditsKind = defineKind({
+  name: "credits",
+  version: 1,
+  label: "What is left to spend",
+  value: z.object({
+    x: xCredits.nullable(),
+    ai: aiCredits.nullable(),
+    problems: z.array(z.string()),
+    readAt: isoDate,
+    days: z.array(
+      z.object({
+        day: z.string(),
+        x: z.number().nullable(),
+        ai: z.number().nullable(),
+      }),
+    ),
+  }),
+  freshness: "never",
+  digest: (v) =>
+    digestOf([v.x?.total ?? null, v.ai?.balance ?? null, v.problems]),
+});
+
+export type XCredits = z.output<typeof xCredits>;
+export type AiCredits = z.output<typeof aiCredits>;
+export type Usage = z.output<typeof usageKind.value>;
+export type UsageDay = z.output<typeof usageDay>;
+export type Judging = z.output<typeof judgingKind.value>;
+export type Credits = z.output<typeof creditsKind.value>;
+
 export const KINDS = [
   watchKind,
   interestKind,
@@ -549,4 +662,7 @@ export const KINDS = [
   mentionsKind,
   mentionKind,
   answerKind,
+  usageKind,
+  judgingKind,
+  creditsKind,
 ];

@@ -330,6 +330,12 @@ export function AccountsView() {
                 >
                   Your replies
                 </th>
+                <th
+                  className="num"
+                  title="Last 7 days: reading it on X (estimated) and judging its posts, a day on average · per relevant post"
+                >
+                  Cost
+                </th>
                 <th>Last read</th>
                 <th />
               </tr>
@@ -360,6 +366,18 @@ export function AccountsView() {
                       ? `${a.replies.count} · ${a.replies.answered} answered`
                       : "–"}
                   </td>
+                  <td
+                    className="num"
+                    title={
+                      a.cost
+                        ? `X ${usd(a.cost.x)} + judging ${usd(a.cost.model)} over ${a.cost.days} days`
+                        : undefined
+                    }
+                  >
+                    {a.cost
+                      ? `${usd(a.cost.perDay)}/day${a.cost.perRelevant === null ? "" : ` · ${usd(a.cost.perRelevant)}/hit`}`
+                      : "–"}
+                  </td>
                   <td>{ago(a.lastRead)}</td>
                   <td className="actions">
                     <PullButton handle={a.handle} label="Pull" />
@@ -378,7 +396,41 @@ export function AccountsView() {
           </table>
         </div>
       )}
+      {status.data?.yourPosts && (
+        <p className="note">
+          Reading your own replies and mentions:{" "}
+          {usd(status.data.yourPosts.perDay)}/day.
+        </p>
+      )}
     </section>
+  );
+}
+
+/** Dollars: a tenth of a cent shows under ten cents. */
+export const usd = (n: number) => `$${n < 0.1 ? n.toFixed(3) : n.toFixed(2)}`;
+
+/** What is left on X and the AI Gateway, in the nav. */
+export function Credits() {
+  const c = useStatus().data?.credits;
+  if (!c) return null;
+  const spent = (n: number | null | undefined) =>
+    n == null ? "" : ` (−${usd(n)} since yesterday)`;
+  return (
+    <span
+      className="credits"
+      title={[
+        c.x?.freeExpires
+          ? `X free credits expire ${c.x.freeExpires.slice(0, 10)}`
+          : null,
+        `Read ${ago(c.readAt)}`,
+        ...c.problems,
+      ]
+        .filter(Boolean)
+        .join("\n")}
+    >
+      {c.x ? `X ${usd(c.x.total)}${spent(c.yesterday?.x)}` : "X ?"} ·{" "}
+      {c.ai ? `AI ${usd(c.ai.balance)}${spent(c.yesterday?.ai)}` : "AI ?"}
+    </span>
   );
 }
 
