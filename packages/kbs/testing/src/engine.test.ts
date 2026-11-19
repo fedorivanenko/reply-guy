@@ -228,6 +228,34 @@ describe("engine", () => {
     assert.deepEqual(s.runs, before);
   });
 
+  it("logs a run that changed nothing as a small Unchanged event, and writes no fact", async () => {
+    const { run, engine, db } = await setup("inline");
+    await run("u", "number.set", { key: "a", n: 2 });
+    const count = async () =>
+      (
+        await db
+          .selectFrom("kbs_facts")
+          .select((e) => e.fn.countAll<number>().as("n"))
+          .executeTakeFirstOrThrow()
+      ).n;
+    const facts = await count();
+    const [fact] = await engine.facts("u", "number", "a");
+    await run("u", "number.set", { key: "a", n: 2 });
+    assert.equal(await count(), facts);
+    assert.deepEqual(await engine.facts("u", "number", "a"), [fact]);
+    const last = (await engine.events("u"))
+      .filter((e) => e.type !== "JobFinished")
+      .at(-1);
+    assert.equal(last?.type, "Unchanged");
+    assert.equal(
+      (last?.payload as { observation: { producer: string } }).observation
+        .producer,
+      "number.set@1",
+    );
+    assert.ok(await engine.rebuild("u"));
+    assert.deepEqual(await engine.facts("u", "number", "a"), [fact]);
+  });
+
   it("rebuilds through a change, and through a removal", async () => {
     const { run, totalOf } = await setup("inline");
     await run("u", "number.set", { key: "a", n: 2 });

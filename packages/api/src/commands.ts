@@ -387,6 +387,17 @@ export const status = command({
       ctx.engine.facts(space, "judging"),
     ]);
     const now = Date.now();
+    const sources = new Map(
+      await Promise.all(
+        watches.map(
+          async (w) =>
+            [
+              w.key,
+              await ctx.engine.source(space, `timeline|${w.key}`),
+            ] as const,
+        ),
+      ),
+    );
     const usageOf = (key: string) =>
       usages.find((u) => u.key === key)?.value as Usage | undefined;
     const answered = new Set(answers.map((a) => (a.value as Answer).replyId));
@@ -397,11 +408,13 @@ export const status = command({
       const v = w.value as Watch;
       const pulled = lastPullOf(jobs, v.accountId);
       const read = timelines.find((t) => t.key === v.accountId);
+      // A read that found nothing new leaves the timeline as it was: its source says when it ran.
+      const readAt = sources.get(v.accountId)?.lastOkAt ?? read?.at ?? null;
       const posts = (read?.value as Timeline | undefined)?.posts ?? [];
       return {
         handle: v.handle,
         since: v.since,
-        lastRead: read?.at ?? null,
+        lastRead: readAt,
         lastPull: pulled
           ? {
               finishedAt: pulled.finishedAt,
@@ -410,7 +423,8 @@ export const status = command({
             }
           : null,
         posts: posts.length,
-        postsPerDay: read ? perDay(posts.length, v.since, read.at) : null,
+        postsPerDay:
+          read && readAt ? perDay(posts.length, v.since, readAt) : null,
         relevant: posts.filter((p) => relevant.has(p.id)).length,
         // What it cost over the last SPEND_DAYS: reading it, judging it, per relevant post.
         cost: costOf(

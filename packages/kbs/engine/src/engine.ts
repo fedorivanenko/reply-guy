@@ -344,6 +344,11 @@ export class Engine<S> {
   }
 
   /** The current facts of a kind (all keys, or one). */
+  /** One source's state: what it reads, when it last ran and last ran well, why it last failed. */
+  source(spaceId: string, source: string) {
+    return this.store.source(spaceId, source);
+  }
+
   facts(spaceId: string, kind: string, key: string = EVERY) {
     return this.store.current(spaceId, [{ kind, key }]);
   }
@@ -611,6 +616,14 @@ export class Engine<S> {
             const was = existing.find(
               (e) => kindName(e.kind) === name && e.key === f.key,
             );
+            // The same fact again is not written: it stays as the run that first recorded it left it.
+            if (
+              was &&
+              was.kind === f.kind &&
+              was.digest === f.digest &&
+              stableJson(was.value) === stableJson(f.value)
+            )
+              continue;
             facts.push({
               id: this.newId(),
               observation: run.id,
@@ -632,18 +645,35 @@ export class Engine<S> {
               changes.push({ kind: name, key: b.key });
             }
           }
-          main = {
-            type: "Observed",
-            payload: {
-              observation: {
-                ...observation,
-                evidence: checked.evidence,
-                cost: checked.cost,
-              },
-              changed: changes,
-              facts: checked.facts.length,
-            },
-          };
+          main =
+            facts.length === 0 &&
+            uncurrent.length === 0 &&
+            checked.effects.length === 0
+              ? // Nothing new: only that it ran, and what it cost.
+                {
+                  type: "Unchanged",
+                  payload: {
+                    observation: {
+                      id: run.id,
+                      producer: pid,
+                      source: w.source,
+                      why: w.why,
+                      cost: checked.cost,
+                    },
+                  },
+                }
+              : {
+                  type: "Observed",
+                  payload: {
+                    observation: {
+                      ...observation,
+                      evidence: checked.evidence,
+                      cost: checked.cost,
+                    },
+                    changed: changes,
+                    facts: checked.facts.length,
+                  },
+                };
           for (const intent of checked.effects) {
             const id = digestOf([w.source, intent.name, intent.deps]);
             if (await this.store.effectExists(spaceId, id)) continue;
@@ -1163,4 +1193,17 @@ function randomId(): string {
   const c = (globalThis as { crypto?: { randomUUID(): string } }).crypto;
   if (!c) throw new EngineError("No crypto.randomUUID here: pass newId");
   return c.randomUUID();
+}
+
+/** JSON with object keys sorted, so two equal values compare equal whatever their key order. */
+function stableJson(v: unknown): string {
+  return JSON.stringify(v, (_k, x: unknown) =>
+    x && typeof x === "object" && !Array.isArray(x)
+      ? Object.fromEntries(
+          Object.entries(x as Record<string, unknown>).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0,
+          ),
+        )
+      : x,
+  );
 }
