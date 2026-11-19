@@ -86,6 +86,8 @@ export interface XReader {
 /** One of your own posts, as X gives it to you: enough to tell a reply, and its counts. */
 export interface MyPost {
   id: string;
+  /** Who wrote it; null when X sent no author id. */
+  authorId: string | null;
   text: string;
   /** The post it answers; null when it is not a reply. */
   inReplyToId: string | null;
@@ -108,6 +110,12 @@ export interface MyX {
   posts(query: {
     spaceId: string;
     /** After this post id; null for all since startTime. */
+    sinceId: string | null;
+    startTime: string;
+  }): Promise<XRead<{ accountId: string; posts: MyPost[] }>>;
+  /** Posts mentioning you, replies to you among them, read as you, as `posts` is. */
+  mentions(query: {
+    spaceId: string;
     sinceId: string | null;
     startTime: string;
   }): Promise<XRead<{ accountId: string; posts: MyPost[] }>>;

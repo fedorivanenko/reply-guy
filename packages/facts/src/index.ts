@@ -272,6 +272,59 @@ export const reactionKind = defineKind({
   digest: digestOf,
 });
 
+/** Where reading your mentions on X stands: your X account and the newest mention read. Keyed ME. */
+export const mentionsKind = defineKind({
+  name: "mentions",
+  version: 1,
+  label: "Your mentions on X, as last read",
+  value: z.object({
+    accountId: z.string().min(1),
+    newestId: z.string().nullable(),
+  }),
+  freshness: "never",
+  digest: (v) => digestOf([v.accountId, v.newestId]),
+});
+
+/**
+ * A reply to one of your posts, found among your mentions: who wrote it and what it answers. Kept
+ * MY_REPLIES_DAYS. Keyed by its post id.
+ */
+export const mentionKind = defineKind({
+  name: "mention",
+  version: 1,
+  label: "A reply to one of your posts",
+  value: z.object({
+    mentionId: z.string().min(1),
+    authorId: z.string().nullable(),
+    /** Your post it answers. */
+    toPostId: z.string().min(1),
+    text: z.string(),
+    createdAt: isoDate,
+  }),
+  freshness: "never",
+  digest: (v) => digestOf([v.mentionId, v.toPostId]),
+});
+
+/**
+ * The author you replied to, answering your reply. Keyed by the answer's post id: one reply may be
+ * answered more than once.
+ */
+export const answerKind = defineKind({
+  name: "answer",
+  version: 1,
+  label: "An answer to one of your replies, by the author you replied to",
+  value: z.object({
+    answerId: z.string().min(1),
+    /** Your reply it answers. */
+    replyId: z.string().min(1),
+    authorId: z.string().min(1),
+    text: z.string(),
+    createdAt: isoDate,
+  }),
+  freshness: "never",
+  digest: (v) => digestOf([v.answerId, v.replyId]),
+});
+
 /** The kind of reply that would fit a post. */
 export const REPLY_KINDS = [
   "give_view",
@@ -443,6 +496,9 @@ export type Profile = z.output<typeof profileKind.value>;
 export type Mine = z.output<typeof mineKind.value>;
 export type MyReply = z.output<typeof myReplyKind.value>;
 export type Reaction = z.output<typeof reactionKind.value>;
+export type Mentions = z.output<typeof mentionsKind.value>;
+export type Mention = z.output<typeof mentionKind.value>;
+export type Answer = z.output<typeof answerKind.value>;
 export type ReactionCounts = z.output<typeof reactionCounts>;
 export type Verdict = z.output<typeof verdictKind.value>;
 export type Inbox = z.output<typeof inboxKind.value>;
@@ -463,4 +519,7 @@ export const KINDS = [
   mineKind,
   myReplyKind,
   reactionKind,
+  mentionsKind,
+  mentionKind,
+  answerKind,
 ];

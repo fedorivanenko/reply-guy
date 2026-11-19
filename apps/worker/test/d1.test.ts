@@ -69,6 +69,7 @@ const services: Services = {
   },
   me: {
     posts: async () => ({ ok: true, value: { accountId: "1", posts: [] } }),
+    mentions: async () => ({ ok: true, value: { accountId: "1", posts: [] } }),
   },
   triage: {
     fingerprint: ({ post, interest }) =>

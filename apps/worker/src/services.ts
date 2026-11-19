@@ -1,7 +1,7 @@
 import { type Auth, xTokenFor } from "@reply-guy/auth";
 import type { MyX, Services, XReader } from "@reply-guy/producers";
 import { jevTriage, unconfiguredTriage } from "@reply-guy/tool-model";
-import { myPostsReader, xReader } from "@reply-guy/tool-x";
+import { myMentionsReader, myPostsReader, xReader } from "@reply-guy/tool-x";
 
 // What producers reach the outside world through. X is read with the app's bearer token
 // (X_BEARER_TOKEN); posts are judged by Jev through Vercel AI Gateway (AI_GATEWAY_API_KEY). Both are
@@ -22,13 +22,14 @@ const noX: XReader = {
 };
 
 /**
- * Your own posts, read as you: the space user:<id> is that user, whose X token Sign in with X keeps
- * (refreshed when it expires). Without one, the read fails and says to sign in with X.
+ * Your own posts and your mentions, read as you: the space user:<id> is that user, whose X token
+ * Sign in with X keeps (refreshed when it expires). Without one, the read fails and says to sign in
+ * with X.
  */
 function myX(auth: Auth): MyX {
-  const read = myPostsReader({});
-  return {
-    async posts({ spaceId, sinceId, startTime }) {
+  const asYou =
+    (read: ReturnType<typeof myPostsReader>): MyX["posts"] =>
+    async ({ spaceId, sinceId, startTime }) => {
       if (!spaceId.startsWith("user:"))
         return { ...NO_TOKEN, reason: `${spaceId} is no user's space` };
       const token = await xTokenFor(auth, spaceId.slice("user:".length));
@@ -45,7 +46,10 @@ function myX(auth: Auth): MyX {
             value: { accountId: token.accountId, posts: posts.value },
           }
         : posts;
-    },
+    };
+  return {
+    posts: asYou(myPostsReader({})),
+    mentions: asYou(myMentionsReader({})),
   };
 }
 

@@ -108,35 +108,56 @@ export function xReader(options: XReaderOptions): XReader {
   return readerOn((path, params) => get(path, params, options.bearerToken));
 }
 
+/** What an owned read asks for: the user's token and account, and where to start. */
+export interface OwnedQuery {
+  token: string;
+  accountId: string;
+  sinceId: string | null;
+  startTime: string;
+  max?: number;
+}
+
 /**
  * A user's own posts, read with their OAuth 2.0 token from Sign in with X: GET /2/users/:id/tweets
  * with replies (reposts left out), each with its counts and what it answers, and nothing expanded,
  * since X would bill every expanded post and user. Pages until X has no more, up to `max`.
  */
 export function myPostsReader(options: Omit<XReaderOptions, "bearerToken">) {
+  return ownedReader(options, "tweets", { exclude: "retweets" });
+}
+
+/**
+ * Posts mentioning a user, replies to them among them, read with their token: GET
+ * /2/users/:id/mentions, each with its author's id (a field: no user is expanded, or billed) and
+ * what it answers. Pages until X has no more, up to `max`.
+ */
+export function myMentionsReader(options: Omit<XReaderOptions, "bearerToken">) {
+  return ownedReader(options, "mentions", {});
+}
+
+/** GET /2/users/:id/<path> as that user: X bills it at the owned rate when the user owns the app. */
+function ownedReader(
+  options: Omit<XReaderOptions, "bearerToken">,
+  path: "tweets" | "mentions",
+  extra: Record<string, string>,
+) {
   const get = getter({ ...options, bearerToken: "" });
-  return async (query: {
-    token: string;
-    accountId: string;
-    sinceId: string | null;
-    startTime: string;
-    max?: number;
-  }): Promise<XRead<MyPost[]>> => {
+  return async (query: OwnedQuery): Promise<XRead<MyPost[]>> => {
     const max = query.max ?? 500;
     const posts: MyPost[] = [];
     let token: string | undefined;
     do {
       const params: Record<string, string> = {
         max_results: String(PAGE_MAX),
-        exclude: "retweets",
+        ...extra,
         "tweet.fields":
-          "created_at,referenced_tweets,public_metrics,conversation_id,in_reply_to_user_id,note_tweet",
+          "created_at,author_id,referenced_tweets,public_metrics,conversation_id,in_reply_to_user_id,note_tweet",
         start_time: query.startTime,
       };
       if (query.sinceId) params.since_id = query.sinceId;
       if (token) params.pagination_token = token;
       const r = await get(
-        `/2/users/${encodeURIComponent(query.accountId)}/tweets`,
+        `/2/users/${encodeURIComponent(query.accountId)}/${path}`,
         params,
         query.token,
       );
@@ -146,6 +167,7 @@ export function myPostsReader(options: Omit<XReaderOptions, "bearerToken">) {
         const reply = t.referenced_tweets?.find((x) => x.type === "replied_to");
         posts.push({
           id: t.id,
+          authorId: t.author_id ?? null,
           text: t.note_tweet?.text ?? t.text,
           inReplyToId: reply?.id ?? null,
           inReplyToAccountId: t.in_reply_to_user_id ?? null,

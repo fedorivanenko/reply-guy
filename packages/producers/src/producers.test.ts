@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { skillActiveKind } from "@kbs/skill";
 import { factIn, factsOf, runProducer, TEST_NOW } from "@kbs/testing";
 import {
+  answerKind,
   type Inbox,
   type Interest,
   inboxKind,
@@ -11,6 +12,8 @@ import {
   labelKind,
   ME,
   type Mine,
+  mentionKind,
+  mentionsKind,
   mineKind,
   myReplyKind,
   notifiedKind,
@@ -29,10 +32,12 @@ import {
 } from "@reply-guy/facts";
 import {
   announcement,
+  answerMatch,
   inbox,
   interestSet,
   labelRecord,
   type MyPost,
+  mentionsRead,
   mineRead,
   type NotifyPayload,
   newerId,
@@ -63,12 +68,14 @@ interface Calls {
   judge: string[];
   profile: string[];
   mine: { spaceId: string; sinceId: string | null; startTime: string }[];
+  mentions: { spaceId: string; sinceId: string | null; startTime: string }[];
 }
 
 function fakeServices(
   opts: {
     account?: XRead<{ accountId: string; handle: string } | null>;
     mine?: XRead<{ accountId: string; posts: MyPost[] }>;
+    mentions?: XRead<{ accountId: string; posts: MyPost[] }>;
     profile?: XRead<{
       handle: string;
       name: string | null;
@@ -81,7 +88,13 @@ function fakeServices(
     failed?: string;
   } = {},
 ): { services: Services; calls: Calls } {
-  const calls: Calls = { recentPosts: [], judge: [], profile: [], mine: [] };
+  const calls: Calls = {
+    recentPosts: [],
+    judge: [],
+    profile: [],
+    mine: [],
+    mentions: [],
+  };
   return {
     calls,
     services: {
@@ -109,6 +122,15 @@ function fakeServices(
           calls.mine.push(q);
           return (
             opts.mine ?? { ok: true, value: { accountId: "1", posts: [] } }
+          );
+        },
+        mentions: async (q) => {
+          calls.mentions.push(q);
+          return (
+            opts.mentions ?? {
+              ok: true,
+              value: { accountId: "1", posts: [] },
+            }
           );
         },
       },
@@ -211,10 +233,11 @@ const valuesOf = (
 
 describe("registry", () => {
   it("holds the eleven producers and builds timelines, verdicts and your own posts", () => {
-    assert.equal(registry.producers.size, 11);
+    assert.equal(registry.producers.size, 13);
     assert.equal(registry.builder("timeline")?.producer, "x.timeline.read");
     assert.equal(registry.builder("verdict")?.producer, "post.triage");
     assert.equal(registry.builder("mine")?.producer, "x.mine.read");
+    assert.equal(registry.builder("mentions")?.producer, "x.mentions.read");
   });
 });
 
@@ -1269,6 +1292,7 @@ const myPost = (
   extra: Partial<MyPost> = {},
 ): MyPost => ({
   id,
+  authorId: "1",
   text: `my post ${id}`,
   inReplyToId: null,
   inReplyToAccountId: null,
@@ -1465,5 +1489,184 @@ describe("x.mine.read", () => {
       ok: false,
       reason: "No X account: sign in with X",
     });
+  });
+});
+
+describe("x.mentions.read", () => {
+  it("first read: goes back 30 days as you and keeps only replies to your posts by others", async () => {
+    const { services, calls } = fakeServices({
+      mentions: {
+        ok: true,
+        value: {
+          accountId: "1",
+          posts: [
+            // Caidan answers your reply 203.
+            myPost("301", 1, {
+              authorId: "42",
+              inReplyToId: "203",
+              inReplyToAccountId: "1",
+              text: "@me thanks",
+            }),
+            // A plain mention: no reply.
+            myPost("300", 2, { authorId: "7" }),
+            // A reply to someone else that mentions you.
+            myPost("299", 3, {
+              authorId: "7",
+              inReplyToId: "88",
+              inReplyToAccountId: "9",
+            }),
+          ],
+        },
+      },
+    });
+    const result = await runProducer(mentionsRead, {
+      input: {},
+      kinds: KINDS,
+      services,
+      spaceId: "user:u1",
+    });
+    assert.deepEqual(calls.mentions, [
+      { spaceId: "user:u1", sinceId: null, startTime: hoursAgo(30 * 24) },
+    ]);
+    assert.deepEqual(valuesOf(result, mentionsKind), [
+      { accountId: "1", newestId: "301" },
+    ]);
+    assert.deepEqual(valuesOf(result, mentionKind), [
+      {
+        mentionId: "301",
+        authorId: "42",
+        toPostId: "203",
+        text: "@me thanks",
+        createdAt: hoursAgo(1),
+      },
+    ]);
+  });
+
+  it("then asks only for what is new, keeping what it found", async () => {
+    const { services, calls } = fakeServices();
+    const mention = {
+      mentionId: "301",
+      authorId: "42",
+      toPostId: "203",
+      text: "",
+      createdAt: hoursAgo(1),
+    };
+    const result = await runProducer(mentionsRead, {
+      input: {},
+      kinds: KINDS,
+      services,
+      previous: [
+        factIn(mentionsKind, ME, { accountId: "1", newestId: "301" }),
+        factIn(mentionKind, "301", mention),
+      ],
+    });
+    assert.equal(calls.mentions[0]?.sinceId, "301");
+    assert.deepEqual(valuesOf(result, mentionKind), [mention]);
+  });
+});
+
+describe("answer.match", () => {
+  const reply = factIn(myReplyKind, "203", {
+    replyId: "203",
+    toPostId: "102",
+    toAccountId: "42",
+    conversationId: "102",
+    text: "my reply",
+    createdAt: hoursAgo(3),
+  });
+  const mention = (id: string, authorId: string, hours = 1) =>
+    factIn(mentionKind, id, {
+      mentionId: id,
+      authorId,
+      toPostId: "203",
+      text: "@me @you it runs through QuickJS",
+      createdAt: hoursAgo(hours),
+    });
+  const sub = factIn(pushSubscriptionKind, "s1", {
+    endpoint: "https://push.example/s1",
+    keys: { p256dh: "p", auth: "a" },
+    since: hoursAgo(50),
+  });
+  const caidan = factIn(profileKind, "42", {
+    accountId: "42",
+    handle: "caidan",
+    name: null,
+    avatar: null,
+    verified: false,
+    readAt: hoursAgo(5),
+  });
+
+  it("records an answer by the author you replied to, not by anyone else, and announces it", async () => {
+    const result = await runProducer(answerMatch, {
+      input: {},
+      kinds: KINDS,
+      facts: [reply, mention("301", "42"), mention("302", "7"), sub, caidan],
+    });
+    assert.deepEqual(valuesOf(result, answerKind), [
+      {
+        answerId: "301",
+        replyId: "203",
+        authorId: "42",
+        text: "@me @you it runs through QuickJS",
+        createdAt: hoursAgo(1),
+      },
+    ]);
+    assert.ok(result.ok === true);
+    assert.deepEqual(result.effects, [
+      {
+        name: "notify",
+        deps: ["301"],
+        payload: {
+          subscriptions: [
+            {
+              endpoint: "https://push.example/s1",
+              keys: { p256dh: "p", auth: "a" },
+            },
+          ],
+          message: {
+            title: "@caidan answered your reply",
+            body: "it runs through QuickJS",
+            url: "https://x.com/i/status/301",
+            tag: "reply-guy-answer-301",
+          },
+        },
+      },
+    ]);
+  });
+
+  it("announces an answer once, and not one found more than a day late", async () => {
+    const known = await runProducer(answerMatch, {
+      input: {},
+      kinds: KINDS,
+      facts: [reply, mention("301", "42"), sub],
+      previous: [
+        factIn(answerKind, "301", {
+          answerId: "301",
+          replyId: "203",
+          authorId: "42",
+          text: "",
+          createdAt: hoursAgo(1),
+        }),
+      ],
+    });
+    assert.ok(known.ok === true);
+    assert.deepEqual(known.effects, []);
+    const late = await runProducer(answerMatch, {
+      input: {},
+      kinds: KINDS,
+      facts: [reply, mention("301", "42", 30), sub],
+    });
+    assert.equal(valuesOf(late, answerKind).length, 1);
+    assert.ok(late.ok === true);
+    assert.deepEqual(late.effects, []);
+  });
+
+  it("waits for your reply: a mention of a reply not yet read is no answer yet", async () => {
+    const result = await runProducer(answerMatch, {
+      input: {},
+      kinds: KINDS,
+      facts: [mention("301", "42")],
+    });
+    assert.deepEqual(valuesOf(result, answerKind), []);
   });
 });

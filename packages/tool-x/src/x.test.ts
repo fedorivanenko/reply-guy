@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { type Fetch, myPostsReader, xReader } from "./index.ts";
+import {
+  type Fetch,
+  myMentionsReader,
+  myPostsReader,
+  xReader,
+} from "./index.ts";
 
 // The reader against canned X API v2 answers: what it asks for, and what it makes of the answer.
 
@@ -477,12 +482,71 @@ describe("myPostsReader", () => {
       value: [
         {
           id: "203",
+          authorId: null,
           text: "@alice nice one",
           inReplyToId: "102",
           inReplyToAccountId: "42",
           conversationId: "102",
           metrics: { replies: 1, reposts: 0, likes: 4, views: 80 },
           createdAt: "2026-01-01T02:00:00.000Z",
+        },
+      ],
+    });
+  });
+});
+
+describe("myMentionsReader", () => {
+  it("reads your mentions with your token, each with its author's id, nothing expanded", async () => {
+    const calls: Call[] = [];
+    const fetch: Fetch = async (url, init) => {
+      const u = new URL(url);
+      calls.push({
+        path: u.pathname,
+        params: Object.fromEntries(u.searchParams),
+        auth: init.headers.authorization,
+      });
+      return {
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          data: [
+            {
+              id: "301",
+              text: "@me thanks",
+              author_id: "42",
+              created_at: "2026-01-01T03:00:00.000Z",
+              conversation_id: "102",
+              in_reply_to_user_id: "1",
+              referenced_tweets: [{ type: "replied_to", id: "203" }],
+            },
+          ],
+        }),
+      };
+    };
+    const read = await myMentionsReader({ fetch })({
+      token: "user-token",
+      accountId: "1",
+      sinceId: null,
+      startTime: "2025-12-02T00:00:00.000Z",
+    });
+    assert.equal(calls[0]?.path, "/2/users/1/mentions");
+    assert.equal(calls[0]?.auth, "Bearer user-token");
+    assert.equal(calls[0]?.params.since_id, undefined);
+    assert.equal(calls[0]?.params.exclude, undefined);
+    assert.equal(calls[0]?.params.expansions, undefined);
+    assert.match(calls[0]?.params["tweet.fields"] ?? "", /author_id/);
+    assert.deepEqual(read, {
+      ok: true,
+      value: [
+        {
+          id: "301",
+          authorId: "42",
+          text: "@me thanks",
+          inReplyToId: "203",
+          inReplyToAccountId: "1",
+          conversationId: "102",
+          metrics: null,
+          createdAt: "2026-01-01T03:00:00.000Z",
         },
       ],
     });

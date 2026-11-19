@@ -33,6 +33,11 @@ self.addEventListener("notificationclick", (event) => {
   const url = new URL(event.notification.data?.url ?? "/inbox", self.location.origin).href;
   event.waitUntil(
     (async () => {
+      // Elsewhere (an answer on X): a window of its own.
+      if (!url.startsWith(self.location.origin)) {
+        await self.clients.openWindow(url);
+        return;
+      }
       const tabs = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       const open = tabs.find((tab) => tab.url.startsWith(self.location.origin));
       if (open) {
