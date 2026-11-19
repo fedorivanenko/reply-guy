@@ -8,9 +8,11 @@ import {
 } from "@kbs/engine";
 import { type SkillActive, skillActiveKind, skillId } from "@kbs/skill";
 import {
+  type Answer,
   type Inbox,
   type Interest,
   ME,
+  type MyReply,
   notForMeReason,
   type Timeline,
   type Verdict,
@@ -138,7 +140,7 @@ export const setInterest = command({
 export const inbox = command({
   name: "inbox",
   description:
-    "List the posts worth replying to, best first: who wrote them, the text, a link, how likely they are worth it, and the kind of reply that fits (give your view, ask about the craft, share your story, show up). Also lists the posts just under your threshold (maybe) and the rest (filtered), and says how many new posts are still being judged.",
+    "List the posts worth replying to, best first: who wrote them, the text, a link, how likely they are worth it, and the kind of reply that fits (give your view, ask about the craft, share your story, show up). Also lists the answers to your replies by the authors you replied to (mark one replied or skipped to clear it), the posts just under your threshold (maybe) and the rest (filtered), and says how many new posts are still being judged.",
   props: z.object({}),
   run: async (ctx) => {
     // Partial: an inbox built before inbox@3 has no maybe or filtered list.
@@ -148,6 +150,8 @@ export const inbox = command({
       pending: value?.pending ?? [],
       maybe: value?.maybe ?? [],
       filtered: value?.filtered ?? [],
+      // Partial: an inbox built before inbox@5 has no answers.
+      answers: value?.answers ?? [],
       judging: pending.filter((p) => p.producer === "post.triage").length,
     };
   },
@@ -155,18 +159,27 @@ export const inbox = command({
     const posts = r.pending as Inbox["pending"];
     const maybe = r.maybe as Inbox["maybe"];
     const judging = r.judging as number;
+    const answers = r.answers as Inbox["answers"];
+    const head = answers.length
+      ? `${answers.length} answer${answers.length === 1 ? "" : "s"} to your replies:\n${answers
+          .map(
+            (a) =>
+              `- ${a.handle ? `@${a.handle}` : "The author"}: ${a.text.slice(0, 140)}\n  to your "${a.reply.text.slice(0, 60)}" · ${a.url} · id ${a.answerId}`,
+          )
+          .join("\n")}\n`
+      : "";
     const tail =
       (maybe.length
         ? ` ${maybe.length} more just under your threshold: ${maybe
             .map((p) => `@${p.handle} ${p.url}`)
             .join(", ")}.`
         : "") + (judging ? ` ${judging} more still being judged.` : "");
-    if (posts.length === 0) return `Nothing pending.${tail}`;
+    if (posts.length === 0) return `${head}Nothing pending.${tail}`;
     const lines = posts.map(
       (p) =>
         `- @${p.handle} (${p.score.toFixed(2)}): ${p.text.slice(0, 140)}\n  ${p.why} · ${p.url} · id ${p.postId}`,
     );
-    return `${posts.length} post${posts.length === 1 ? "" : "s"} worth replying to:\n${lines.join("\n")}${tail}`;
+    return `${head}${posts.length} post${posts.length === 1 ? "" : "s"} worth replying to:\n${lines.join("\n")}${tail}`;
   },
 });
 
@@ -294,17 +307,21 @@ const lastPullOf = (jobs: JobRow[], accountId: string) =>
 export const status = command({
   name: "status",
   description:
-    "Show what is watched and whether it is worth it: for each account its last read and last pull, how many posts a day it makes and how many of them were relevant to you (over the last 48 hours, or since the watch began), your interest, and recent jobs. Use it to decide what to unwatch. With a job id, show that job: whether it finished and what it did.",
+    "Show what is watched and whether it is worth it: for each account its last read and last pull, how many posts a day it makes and how many of them were relevant to you (over the last 48 hours, or since the watch began), how many times you replied to it in the last 30 days and how many of those it answered, your interest, and recent jobs. Use it to decide what to unwatch. With a job id, show that job: whether it finished and what it did.",
   props: z.object({ jobId: z.string().optional() }),
   run: async (ctx, p) => {
     const space = spaceOf(ctx.userId);
     if (p.jobId) return { job: await ctx.engine.job(space, p.jobId) };
-    const [watches, timelines, verdicts, jobs] = await Promise.all([
-      ctx.engine.facts(space, "watch"),
-      ctx.engine.facts(space, "timeline"),
-      ctx.engine.facts(space, "verdict"),
-      ctx.engine.jobs(space, 50),
-    ]);
+    const [watches, timelines, verdicts, jobs, replies, answers] =
+      await Promise.all([
+        ctx.engine.facts(space, "watch"),
+        ctx.engine.facts(space, "timeline"),
+        ctx.engine.facts(space, "verdict"),
+        ctx.engine.jobs(space, 50),
+        ctx.engine.facts(space, "reply"),
+        ctx.engine.facts(space, "answer"),
+      ]);
+    const answered = new Set(answers.map((a) => (a.value as Answer).replyId));
     const relevant = new Set(
       verdicts.filter((v) => (v.value as Verdict).relevant).map((v) => v.key),
     );
@@ -327,6 +344,16 @@ export const status = command({
         posts: posts.length,
         postsPerDay: read ? perDay(posts.length, v.since, read.at) : null,
         relevant: posts.filter((p) => relevant.has(p.id)).length,
+        // Your replies to the account (kept 30 days), and how many it answered.
+        replies: (() => {
+          const to = replies
+            .map((f) => f.value as MyReply)
+            .filter((r) => r.toAccountId === v.accountId);
+          return {
+            count: to.length,
+            answered: to.filter((r) => answered.has(r.replyId)).length,
+          };
+        })(),
       };
     });
     const interest =
@@ -380,6 +407,7 @@ export const status = command({
       postsPerDay: number | null;
       relevant: number;
       posts: number;
+      replies?: { count: number; answered: number };
     }[];
     const interest = r.interest as Interest | null;
     const lines = watching.map((w) => {
@@ -390,7 +418,10 @@ export const status = command({
         w.postsPerDay === null
           ? "not read yet"
           : `${w.postsPerDay} posts/day, ${w.relevant} of ${w.posts} relevant`;
-      return `- @${w.handle}: ${rate}; last read ${w.lastRead ?? "never"}${problem}`;
+      const replied = w.replies?.count
+        ? `; you replied ${w.replies.count}×, ${w.replies.answered} answered`
+        : "";
+      return `- @${w.handle}: ${rate}${replied}; last read ${w.lastRead ?? "never"}${problem}`;
     });
     return [
       watching.length

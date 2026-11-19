@@ -4,6 +4,7 @@ import type { Inbox, Interest } from "@reply-guy/facts";
 // signed in by the session cookie. A 401 sends you to the sign-in page and back.
 
 export type Pending = Inbox["pending"][number];
+export type OpenAnswer = Inbox["answers"][number];
 
 /** The inbox's three lists (to reply, maybe, filtered), and how many posts are still being judged. */
 export type InboxResult = Inbox & { judging: number };
@@ -20,6 +21,8 @@ export interface Account {
   posts: number;
   postsPerDay: number | null;
   relevant: number;
+  /** Your replies to the account in the last 30 days, and how many it answered. */
+  replies?: { count: number; answered: number };
 }
 
 export interface Job {

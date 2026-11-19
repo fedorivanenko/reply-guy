@@ -1,5 +1,10 @@
 import { type FormEvent, useEffect, useState } from "react";
-import { CommandError, type Pending, type TriageState } from "./api.ts";
+import {
+  CommandError,
+  type OpenAnswer,
+  type Pending,
+  type TriageState,
+} from "./api.ts";
 import { ago, useCommand, useInbox, useStatus } from "./data.ts";
 import {
   type Action,
@@ -37,6 +42,30 @@ function PullButton({ handle, label }: { handle?: string; label: string }) {
       {pull.isPending ? "Pulling…" : label}
     </button>
   );
+}
+
+/** An answer to your reply, drawn as X draws it, under what you said. */
+function toAnswerItem(a: OpenAnswer): InboxItem {
+  return {
+    post: {
+      id: a.answerId,
+      author: {
+        name: a.author?.name ?? null,
+        username: a.handle,
+        avatar: a.author?.avatar ?? null,
+        verified: a.author?.verified ?? false,
+      },
+      createdAt: a.createdAt,
+      text: a.text,
+      entities: {},
+      media: [],
+      metrics: null,
+    },
+    p: 1,
+    kind: null,
+    tab: "answers",
+    answer: { reply: a.reply.text, post: a.post },
+  };
 }
 
 /** An inbox entry, drawn as X draws it. A post read before post@3 shows without author or media. */
@@ -196,6 +225,7 @@ export function InboxView() {
   const d = inbox.data;
   const items = [
     ...(d?.pending ?? []).map((p) => toItem(p, "reply")),
+    ...(d?.answers ?? []).map(toAnswerItem),
     ...(d?.maybe ?? []).map((p) => toItem(p, "maybe")),
     ...(d?.filtered ?? []).map((p) => toItem(p, "filtered")),
   ];
@@ -208,6 +238,12 @@ export function InboxView() {
           <h1>Inbox</h1>
           <p className="note">
             <b>{toReply}</b> to reply
+            {d?.answers?.length ? (
+              <>
+                {" "}
+                · <b>{d.answers.length}</b> answered you
+              </>
+            ) : null}
             {d && d.judging > 0 ? ` · judging ${d.judging} new` : ""}
             {status.data?.interest
               ? ` · at your threshold ${status.data.interest.threshold.toFixed(2)}`
@@ -288,6 +324,12 @@ export function AccountsView() {
                 <th>Account</th>
                 <th className="num">Posts / day</th>
                 <th className="num">Relevant</th>
+                <th
+                  className="num"
+                  title="Your replies in the last 30 days · answered by the account"
+                >
+                  Your replies
+                </th>
                 <th>Last read</th>
                 <th />
               </tr>
@@ -312,6 +354,11 @@ export function AccountsView() {
                   <td className="num">{a.postsPerDay ?? "–"}</td>
                   <td className="num">
                     {a.relevant} of {a.posts}
+                  </td>
+                  <td className="num">
+                    {a.replies?.count
+                      ? `${a.replies.count} · ${a.replies.answered} answered`
+                      : "–"}
                   </td>
                   <td>{ago(a.lastRead)}</td>
                   <td className="actions">

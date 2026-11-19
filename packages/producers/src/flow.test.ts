@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { invalidate } from "@kbs/engine";
 import { TEST_NOW, TEST_USER, testEngine } from "@kbs/testing";
 import type { Inbox } from "@reply-guy/facts";
-import { registry, type Services, type XPost } from "./index.ts";
+import { type MyPost, registry, type Services, type XPost } from "./index.ts";
 
 // reply-guy end to end on the real engine (in-memory SQLite, steps drained by hand): watch an
 // account, pull, judge its posts, list what is pending, answer, pull again. The clock starts at
@@ -14,6 +14,8 @@ const minutes = (m: number) =>
 
 function world() {
   const timeline: XPost[] = [];
+  const mine: MyPost[] = [];
+  const mentions: MyPost[] = [];
   const judged: string[] = [];
   const services: Services = {
     x: {
@@ -30,10 +32,15 @@ function world() {
       }),
     },
     me: {
-      posts: async () => ({ ok: true, value: { accountId: "1", posts: [] } }),
-      mentions: async () => ({
+      posts: async () => ({ ok: true, value: { accountId: "1", posts: mine } }),
+      mentions: async ({ sinceId }) => ({
         ok: true,
-        value: { accountId: "1", posts: [] },
+        value: {
+          accountId: "1",
+          posts: mentions.filter(
+            (p) => sinceId === null || BigInt(p.id) > BigInt(sinceId),
+          ),
+        },
       }),
     },
     triage: {
@@ -65,7 +72,7 @@ function world() {
     inReplyToId: null,
     createdAt: at,
   });
-  return { services, timeline, judged, post };
+  return { services, timeline, mine, mentions, judged, post };
 }
 
 describe("reply-guy on the engine", () => {
@@ -158,5 +165,65 @@ describe("reply-guy on the engine", () => {
     await pull();
     assert.equal((await engine.facts("u2", "inbox")).length, 0);
     assert.equal((await engine.facts("u1", "inbox")).length, 1);
+  });
+
+  it("lists an answer to your reply until you mark it, or reply to it", async () => {
+    const { run, drain, clock, w, engine } = await start();
+    await run("u1", "interest.set", { topics: ["evals"] });
+    await run("u1", "watch.set", { handle: "alice" });
+    await drain();
+    w.timeline.push(w.post("101", "my take on evals", minutes(10)));
+    const mine = (id: string, to: string, toAccount: string, at: string) =>
+      ({
+        id,
+        authorId: "1",
+        text: `reply ${id}`,
+        inReplyToId: to,
+        inReplyToAccountId: toAccount,
+        conversationId: "101",
+        metrics: null,
+        createdAt: at,
+      }) satisfies MyPost;
+    w.mine.push(mine("201", "101", "42", minutes(20)));
+    w.mentions.push({
+      ...mine("301", "201", "1", minutes(30)),
+      authorId: "42",
+      text: "@me good point",
+    });
+    clock.advance(40 * 60);
+    const pullAll = async () => {
+      await engine.trigger(
+        "u1",
+        invalidate(
+          [
+            { kind: "timeline", key: "42" },
+            { kind: "mine", key: "me" },
+            { kind: "mentions", key: "me" },
+          ],
+          "pull",
+          TEST_USER,
+        ),
+      );
+      await drain();
+    };
+    const answers = async () =>
+      (
+        (await engine.facts("u1", "inbox", "me"))[0]?.value as Inbox | undefined
+      )?.answers.map((a) => [a.answerId, a.reply.replyId, a.post?.postId]) ??
+      [];
+    await pullAll();
+    assert.deepEqual(await answers(), [["301", "201", "101"]]);
+
+    // Skipped: gone; taken back: open again.
+    await run("u1", "outcome.record", { postId: "301", action: "skipped" });
+    assert.deepEqual(await answers(), []);
+    await run("u1", "outcome.record", { postId: "301", action: null });
+    assert.deepEqual((await answers()).length, 1);
+
+    // You answer it on X: found on the next pull, and it leaves.
+    w.mine.push(mine("202", "301", "42", minutes(50)));
+    clock.advance(15 * 60);
+    await pullAll();
+    assert.deepEqual(await answers(), []);
   });
 });

@@ -5,7 +5,7 @@ import { PostCard, type XPostView } from "../x/PostCard.tsx";
 // drawn the way X draws it, with the triage's judgement above and what you can do with it below.
 // Keys: j/k move, o reply on X, r replied, s skip, x not for me, w worth answering, u undo.
 
-export type Tab = "reply" | "maybe" | "filtered";
+export type Tab = "reply" | "answers" | "maybe" | "filtered";
 
 export interface InboxItem {
   post: XPostView;
@@ -15,6 +15,8 @@ export interface InboxItem {
   tab: Tab;
   /** You marked it worth answering. */
   picked?: boolean;
+  /** An answer to your reply: what you said, and to which post when it was read. */
+  answer?: { reply: string; post: { text: string; url: string } | null };
 }
 
 export type Action = "replied" | "skipped" | "not_for_me" | "worth_answering";
@@ -43,6 +45,11 @@ const KIND: Record<string, string> = {
 };
 const TABS: { tab: Tab; label: string; note: string }[] = [
   { tab: "reply", label: "To reply", note: "" },
+  {
+    tab: "answers",
+    label: "Answers",
+    note: "The authors you replied to, answering you. One leaves once your reply to it is found on X, or when you mark it.",
+  },
   {
     tab: "maybe",
     label: "Maybe",
@@ -108,11 +115,15 @@ export function InboxList({
         j: () => move(Math.min(shown.length - 1, at + 1)),
         k: () => move(Math.max(0, at - 1)),
         u: () => actions.undo?.(),
-        ...(id && tab === "reply"
+        ...(id && (tab === "reply" || tab === "answers")
           ? {
               o: () => window.open(replyUrl(id), "_blank", "noreferrer"),
               r: () => act(id, "replied"),
               s: () => act(id, "skipped"),
+            }
+          : {}),
+        ...(id && tab === "reply"
+          ? {
               x: () => {
                 setWhy(why === id ? null : id);
                 // The reasons open under the post, maybe off-screen: bring them into view.
@@ -124,7 +135,7 @@ export function InboxList({
               },
             }
           : {}),
-        ...(id && tab !== "reply"
+        ...(id && (tab === "maybe" || tab === "filtered")
           ? { w: () => act(id, "worth_answering") }
           : {}),
       };
@@ -188,29 +199,47 @@ export function InboxList({
               className={`triage${n === at ? " focus" : ""}`}
               onClick={() => setFocus(n)}
             >
-              <div className="triage-head">
-                {i.picked && <span className="picked">You picked</span>}
-                <span className="end">
-                  {i.kind ? (
-                    <span className={`kind ${i.kind}`}>
-                      {KIND[i.kind] ?? i.kind}
-                    </span>
-                  ) : (
-                    !i.picked && <span>Not worth replying to</span>
+              {i.answer ? (
+                <div className="answer-context">
+                  {i.answer.post && (
+                    <a
+                      className="answer-post"
+                      href={i.answer.post.url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {i.answer.post.text}
+                    </a>
                   )}
-                  <span
-                    className="meter"
-                    title="How likely it is worth replying to"
-                    style={{ ["--p" as string]: `${Math.round(i.p * 100)}%` }}
-                  >
-                    <i />
-                    {i.p.toFixed(2)}
+                  <p className="answer-reply">
+                    <b>You:</b> {i.answer.reply}
+                  </p>
+                </div>
+              ) : (
+                <div className="triage-head">
+                  {i.picked && <span className="picked">You picked</span>}
+                  <span className="end">
+                    {i.kind ? (
+                      <span className={`kind ${i.kind}`}>
+                        {KIND[i.kind] ?? i.kind}
+                      </span>
+                    ) : (
+                      !i.picked && <span>Not worth replying to</span>
+                    )}
+                    <span
+                      className="meter"
+                      title="How likely it is worth replying to"
+                      style={{ ["--p" as string]: `${Math.round(i.p * 100)}%` }}
+                    >
+                      <i />
+                      {i.p.toFixed(2)}
+                    </span>
                   </span>
-                </span>
-              </div>
+                </div>
+              )}
               <PostCard post={i.post} />
               <div className="triage-actions">
-                {tab === "reply" ? (
+                {tab === "reply" || tab === "answers" ? (
                   <>
                     <a
                       className="button primary"
@@ -237,15 +266,17 @@ export function InboxList({
                     >
                       Skip
                     </button>
-                    <button
-                      type="button"
-                      className="secondary"
-                      aria-expanded={why === id}
-                      disabled={actions.busy}
-                      onClick={() => setWhy(why === id ? null : id)}
-                    >
-                      Not for me
-                    </button>
+                    {tab === "reply" && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        aria-expanded={why === id}
+                        disabled={actions.busy}
+                        onClick={() => setWhy(why === id ? null : id)}
+                      >
+                        Not for me
+                      </button>
+                    )}
                   </>
                 ) : (
                   <button

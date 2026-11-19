@@ -894,7 +894,7 @@ describe("inbox", () => {
       named: [{ kind: "verdict", key: "102" }],
     });
     assert.deepEqual(valuesOf(result, inboxKind), [
-      { pending: [], maybe: [], filtered: [] },
+      { pending: [], maybe: [], filtered: [], answers: [] },
     ]);
   });
 
@@ -1198,6 +1198,7 @@ describe("push.subscribe and push.notify", () => {
     pending: pending.map((id) => entry(id)),
     maybe: maybe.map((id) => entry(id)),
     filtered: filtered.map((id) => entry(id)),
+    answers: [],
   });
   const notify = (
     inbox: ReturnType<typeof inboxOf>,
@@ -1276,7 +1277,7 @@ describe("push.subscribe and push.notify", () => {
   it("shortens a long post in the announcement", () => {
     const long = "word ".repeat(40);
     const message = announcement(
-      { pending: [entry("9", long)], maybe: [], filtered: [] },
+      { pending: [entry("9", long)], maybe: [], filtered: [], answers: [] },
       new Set(["9"]),
     );
     assert.equal(message.title, "1 new post");

@@ -307,11 +307,37 @@ export function mockBackend(
       for (const j of world.jobs) j.finishedAt ??= new Date().toISOString();
     }, 2500);
 
+  // One answer to a reply of yours; marking it clears it, unmark brings it back.
+  const answered = new Set<string>();
+  const answer = (): InboxResult["answers"] =>
+    answered.has("9001")
+      ? []
+      : [
+          {
+            answerId: "9001",
+            url: "https://x.com/caidanwilliams/status/9001",
+            handle: "caidanwilliams",
+            author: { name: "Caidan", avatar: null, verified: true },
+            text: "@you I'm not an expert on it but from what I understand it's just running simple primitives through QuickJS. An agents.md line fixed that though.",
+            createdAt: new Date(Date.now() - 3 * 3600_000).toISOString(),
+            reply: {
+              replyId: "8001",
+              text: "@caidanwilliams I'm interested in how they verify those scripts before running",
+            },
+            post: {
+              postId: "7001",
+              text: "lol pi.dev has had this for at least a few months now",
+              url: "https://x.com/caidanwilliams/status/7001",
+            },
+          },
+        ];
+
   const commands: Record<string, (p: Record<string, unknown>) => unknown> = {
     inbox: (): InboxResult => ({
       pending: of("pending"),
       maybe: of("maybe"),
       filtered: of("filtered"),
+      answers: answer(),
       judging: world.judging,
     }),
     status: (): StatusResult => ({
@@ -325,6 +351,11 @@ export function mockBackend(
       recentJobs: world.jobs,
     }),
     mark: (p) => {
+      if (p.postId === "9001") {
+        answered.add("9001");
+        world.jobs.unshift(job(`mark ${String(p.action)}`));
+        return { jobId: world.jobs[0]?.id };
+      }
       const e = entry(p.postId);
       if (p.action === "worth_answering") {
         e.was = e.bucket;
@@ -351,6 +382,10 @@ export function mockBackend(
       return { jobId: world.jobs[0]?.id };
     },
     unmark: (p) => {
+      if (p.postId === "9001") {
+        answered.delete("9001");
+        return { jobId: null };
+      }
       const e = entry(p.postId);
       e.hidden = false;
       if (e.post.picked) {

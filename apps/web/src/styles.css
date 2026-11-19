@@ -492,6 +492,27 @@ td.actions {
   font-size: 13px;
   color: var(--muted);
 }
+/* An answer to your reply: the post you answered, then what you said, over their answer. */
+.answer-context {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--muted);
+  border-left: 2px solid var(--line);
+  padding-left: 10px;
+}
+.answer-post {
+  color: var(--muted);
+  text-decoration: none;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.answer-reply {
+  margin: 0;
+  color: var(--fg);
+}
 .triage-head .end {
   margin-left: auto;
   display: flex;

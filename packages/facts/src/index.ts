@@ -432,29 +432,56 @@ const inboxPost = z.object({
 });
 export type InboxPost = z.output<typeof inboxPost>;
 
+/**
+ * An answer to one of your replies, waiting for you: the author's answer, your reply, and the post
+ * you replied to when it was read (a watched account's).
+ */
+const inboxAnswer = z.object({
+  answerId: z.string().min(1),
+  url: z.string().url(),
+  /** Its author's handle; null when their profile was never read (not a watched account). */
+  handle: z.string().nullable(),
+  author: postAuthor.nullable(),
+  text: z.string(),
+  createdAt: isoDate,
+  reply: z.object({ replyId: z.string().min(1), text: z.string() }),
+  post: z
+    .object({
+      postId: z.string().min(1),
+      text: z.string(),
+      url: z.string().url(),
+    })
+    .nullable(),
+});
+export type InboxAnswer = z.output<typeof inboxAnswer>;
+
 /** How far under your threshold a post is "maybe" rather than filtered out. */
 export const MAYBE_BELOW = 0.15;
 
 /**
  * The posts of the window you have not replied to or skipped, in three lists, best first: to reply
- * (at or above your threshold), maybe (up to MAYBE_BELOW under it), and filtered (the rest). Keyed ME.
+ * (at or above your threshold), maybe (up to MAYBE_BELOW under it), and filtered (the rest); and the
+ * answers to your replies still open. Keyed ME.
  */
 export const inboxKind = defineKind({
   name: "inbox",
-  version: 4,
+  version: 5,
   label: "Posts waiting for a reply",
   value: z.object({
     pending: z.array(inboxPost),
     maybe: z.array(inboxPost),
     filtered: z.array(inboxPost),
+    /** Answers to your replies you have not replied to or skipped, newest first. */
+    answers: z.array(inboxAnswer),
   }),
   freshness: "never",
   digest: (v) =>
-    digestOf(
-      [v.pending, v.maybe, v.filtered].map((list) =>
+    digestOf([
+      ...[v.pending, v.maybe, v.filtered].map((list) =>
         list.map((p) => [p.postId, p.score, p.kind, p.why, p.picked]),
       ),
-    ),
+      v.answers.map((a) => [a.answerId, a.handle]),
+    ]),
 });
 
 /**
