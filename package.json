@@ -1,6 +1,7 @@
 {
   "name": "reply-guy",
   "private": true,
+  "license": "LicenseRef-PolyForm-Internal-Use-1.0.0",
   "type": "module",
   "packageManager": "pnpm@12.18.0",
   "scripts": {
